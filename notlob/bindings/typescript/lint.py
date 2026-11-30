@@ -16,9 +16,11 @@ module covers correctness first.
 Dependency context
 ------------------
 When a project root is available, lob-ref dependency sources are
-prepended before type-checking so cross-module names resolve (mirroring
-``lint_python``).  The prepended line count is subtracted from each
-reported line before the source-map lookup.
+prepended before type-checking so cross-module names resolve.  Only the
+modules *module* lists are, so a name from any other is undefined.  The
+prepended line count is subtracted from each reported line before the
+source-map lookup, and a finding on a prepended line is left to the lint
+of the module it is in.
 
 Tool contract
 -------------
@@ -182,7 +184,8 @@ def _parse_tsc_output(
     offset:     int,
     fallback:   str,
 ) -> list[LintResult]:
-    """Parse tsc stdout into LintResults via the source map."""
+    """Parse tsc stdout into LintResults via the source map, less those
+    on the first *offset* lines, which are the dependencies'."""
     results: list[LintResult] = []
     for line in output.splitlines():
         m = _DIAG_RE.match(line)
@@ -194,6 +197,8 @@ def _parse_tsc_output(
         message = m.group(4)
 
         adjusted = row - offset
+        if adjusted < 1:
+            continue   # a dependency's line: its own lint reports it
         addr = source_map.get(adjusted, fallback)
 
         results.append(LintResult(

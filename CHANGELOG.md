@@ -5,6 +5,12 @@ follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Fixed
+- TypeScript: a `tsc` finding on a line of a listed module was reported
+  against the module that lists it, such as `Cannot find name` for a name
+  only the listed module uses. It is left to the lint of the module it
+  is in.
+
 ## [0.6.0] - 2026-11-06
 
 ### Added

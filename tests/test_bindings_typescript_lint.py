@@ -58,6 +58,14 @@ class TestParseTscOutput:
         results = _parse_tsc_output(out, {3: "main/mod"}, 7, "fallback")
         assert results[0].address == "main/mod"
 
+    def test_a_finding_on_a_dependencys_line_is_not_the_modules(self):
+        out = (
+            "/tmp/x.ts(7,1): error TS2304: Cannot find name 'a'.\n"
+            "/tmp/x.ts(8,1): error TS2304: Cannot find name 'b'."
+        )
+        results = _parse_tsc_output(out, {1: "main/mod"}, 7, "fallback")
+        assert [r.message for r in results] == ["Cannot find name 'b'."]
+
     def test_fallback_when_unmapped(self):
         out = "/tmp/x.ts(99,1): error TS1005: ';' expected."
         results = _parse_tsc_output(out, {}, 0, "fallback/addr")
@@ -152,3 +160,52 @@ class TestLintTypescriptIntegration:
             '    el.textContent = "hi"\n'
         )
         assert lint_typescript(mod, root=_REPO_ROOT) == []
+
+
+# Top lists Middle, and Middle uses Base, which Top may not list or may
+# list after it. What Middle's own lines come to is Middle's finding.
+
+_BASE = "#Base\n\n    const BASE: number = 1\n"
+_MIDDLE = (
+    "#Middle\n\n    const MIDDLE: number = BASE\n\n"
+    "---\n\n#References\n    #Base\n"
+)
+
+
+def _refs(*titles: str) -> str:
+    return "\n---\n\n#References\n" + "".join(
+        f"    #{title}\n" for title in titles)
+
+
+@_TSC_SKIP
+class TestADependencysFindingIsItsOwn:
+    @pytest.fixture
+    def lint(self, tmp_path, monkeypatch):
+        """Lint of a Top module in a project with Base and Middle."""
+        tsc = node_bin("tsc", _REPO_ROOT)
+        monkeypatch.setattr(
+            typescript_lint, "node_bin", lambda name, root: tsc)
+        (tmp_path / "base.lob").write_text(_BASE, encoding="utf-8")
+        (tmp_path / "middle.lob").write_text(_MIDDLE, encoding="utf-8")
+        return lambda text: lint_typescript(_module(text), root=tmp_path)
+
+    def test_a_name_top_does_not_list(self, lint):
+        assert lint("#Top\n\n    const t: number = MIDDLE\n"
+                    + _refs("Middle")) == []
+
+    def test_a_module_listed_after_the_one_that_uses_it(self, lint):
+        assert lint("#Top\n\n    const t: number = MIDDLE + BASE\n"
+                    + _refs("Middle", "Base")) == []
+
+    def test_the_module_itself_may_not_use_a_name_it_does_not_list(
+        self, lint,
+    ):
+        results = lint("#Top\n\n    const t: number = MIDDLE + BASE\n"
+                       + _refs("Middle"))
+        assert [(r.address, r.message) for r in results] == [
+            ("top", "Cannot find name 'BASE'.")]
+
+    def test_the_modules_own_type_error_is_still_found(self, lint):
+        results = lint("#Top\n\n    const t: string = MIDDLE\n"
+                       + _refs("Middle"))
+        assert [(r.address, r.code) for r in results] == [("top", "TS2322")]
