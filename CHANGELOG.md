@@ -10,6 +10,8 @@ follows [Keep a Changelog](https://keepachangelog.com/).
   against the module that lists it, such as `Cannot find name` for a name
   only the listed module uses. It is left to the lint of the module it
   is in.
+- The `typos` check no longer reports names that differ only in a number
+  at the end, such as `thing1` and `thing2`.
 
 ## [0.6.0] - 2026-11-06
 

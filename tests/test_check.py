@@ -153,6 +153,31 @@ class TestCheckTypos:
         assert check_typos(NameGraph()) == []
 
 
+def _typos_among(*names: str) -> list[str]:
+    g = NameGraph()
+    g.add_node(_mod("m", "M"))
+    for name in names:
+        node, edge = _sym("m", name)
+        g.add_node(node)
+        g.add_edge(edge)
+    return [f.message for f in check_typos(g)]
+
+
+class TestANumberedSeriesIsNotATypo:
+    def test_a_series(self):
+        assert _typos_among("thing1", "thing2", "thing3") == []
+
+    def test_one_without_a_number(self):
+        assert _typos_among("thing", "thing2") == []
+
+    def test_numbers_of_different_lengths(self):
+        assert _typos_among("step_1", "step_10") == []
+
+    def test_a_typo_in_what_comes_before_the_number_is(self):
+        assert _typos_among("thing1", "thng2") == [
+            "near-duplicate: thing1 / thng2 (distance 2)"]
+
+
 # ── check_conventions ────────────────────────────────────────
 
 class TestCheckConventions:

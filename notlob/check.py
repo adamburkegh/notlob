@@ -121,7 +121,9 @@ _MAX_EDIT_DISTANCE = 2
 
 
 def check_typos(graph: NameGraph) -> list[Finding]:
-    """Flag near-duplicate symbol names (likely typos)."""
+    """Flag near-duplicate symbol names (likely typos). Names that differ
+    only in a number at the end (``thing1``, ``thing2``) are a series,
+    not a typo."""
     symbols = list(graph.nodes(kind=NodeKind.SYMBOL))
     if len(symbols) < 2:
         return []
@@ -157,6 +159,8 @@ def check_typos(graph: NameGraph) -> list[Finding]:
                     if name_b[0] != name_a[0]:
                         break
                     continue
+                if _unnumbered(name_a) == _unnumbered(name_b):
+                    continue
                 dist = _levenshtein(name_a, name_b)
                 if 0 < dist <= _MAX_EDIT_DISTANCE:
                     pair = (min(addr_a, addr_b), max(addr_a, addr_b))
@@ -172,6 +176,11 @@ def check_typos(graph: NameGraph) -> list[Finding]:
                         ))
 
     return findings
+
+
+def _unnumbered(name: str) -> str:
+    """*name* without the digits it ends in."""
+    return name.rstrip("0123456789")
 
 
 def _levenshtein(a: str, b: str) -> int:

@@ -524,7 +524,7 @@ consistency. One is an error; the rest are advisory nudges:
 | Check         | Severity  | Flags                                            |
 |---------------|-----------|--------------------------------------------------|
 | `imports`     | error     | a module imports another but uses none of its symbols |
-| `typos`       | advisory  | near-duplicate symbol names (likely misspellings) |
+| `typos`       | advisory  | near-duplicate symbol names (likely misspellings), not a numbered series (`thing1`, `thing2`) |
 | `conventions` | advisory  | inconsistent verb prefixes for one concept (`get_` vs `fetch_`) |
 | `titles`      | advisory  | near-duplicate module / subheading titles         |
 | `references`  | advisory  | a symbol named in prose without a `#` cross-reference |
