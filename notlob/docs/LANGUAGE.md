@@ -102,7 +102,8 @@ See the Claims section below.
 
 **Bullet lists** — lines beginning with `* ` (or a bare `*`) at column 0.
 Consecutive bullet lines form one list. Only `*` is a bullet; an
-indented `*` line is code, not a bullet. Prefer prose for explanation:
+indented `*` line is code, not a bullet. A bullet's text is prose, so
+`#Name` cross-references in it are live. Prefer prose for explanation:
 `notlob check` flags more than one bullet list in a single section as a
 style smell (see Linting and checks).
 

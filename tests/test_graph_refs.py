@@ -1,8 +1,8 @@
 """Tests for prose cross-reference validation.
 
-validate_refs() walks every ProseBlock in a module (including those
-inside subheadings and appendix sections) and returns a list of
-RefErrors for each #Label or ##Label that cannot be resolved.
+validate_refs() walks every paragraph and bullet list in a module
+(including those inside subheadings and appendix sections) and returns
+a list of RefErrors for each #Label or ##Label that cannot be resolved.
 """
 
 from pathlib import Path
@@ -15,6 +15,7 @@ from notlob import (
     Edge, EdgeKind,
     Ref, RefError,
 )
+from notlob.graph import add_cites_edges
 from notlob.bindings.haskell import kit as haskell_kit
 from notlob.bindings.python import extract_symbols, kit as python_kit
 from notlob.bindings.typescript import kit as typescript_kit
@@ -132,6 +133,31 @@ class TestErrors:
         errs = validate_refs(g, m)
         assert len(errs) == 1
         assert errs[0].ref.label == "Phantom"
+
+
+# ── References in bullets ─────────────────────────────────────
+
+class TestBulletReferences:
+    def test_a_reference_in_a_bullet_resolves(self):
+        g, m = _graph("#T\n##Decoding\n* see #Decoding\n")
+        assert validate_refs(g, m) == []
+
+    def test_a_broken_reference_in_a_bullet_is_reported(self):
+        g, m = _graph("#My Module\n##Section\n* see #Unknown\n")
+        (err,) = validate_refs(g, m)
+        assert (err.ref.label, err.location) == (
+            "Unknown", "my/module#Section")
+
+    def test_a_bullet_cites_what_it_names(self):
+        g, _ = _graph("#T\n##Decoding\n\n* one\n* see #Decoding\n")
+        add_cites_edges(g)
+        assert [(e.source, e.target, e.lines)
+                for e in g.edges(EdgeKind.CITES)] == [
+            ("t#Decoding#bullets#1", "t#Decoding", (5,))]
+
+    def test_the_bullet_text_keeps_its_sigils(self):
+        g, _ = _graph("#T\n##Decoding\n* see ##Decoding\n*\n")
+        assert g.node("t#Decoding#bullets#1").text == "see ##Decoding\n"
 
 
 # ── Location tracking ─────────────────────────────────────────

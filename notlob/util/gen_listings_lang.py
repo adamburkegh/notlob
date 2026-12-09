@@ -78,11 +78,9 @@ self-contained and doesn't leak.
 
 What's still hand-authored
 ----------------------------
-Colors, and the ``*`` bullet marker (a variadic prefix -- it's followed
-by arbitrary item text, so there's no fixed grammar.lark terminal to
-extract it from; the grammar defines BULLET as a whole-line pattern,
-not a marker-plus-content pair). This is a presentation/styling choice,
-not a semantic transcription of the grammar, so unlike
+Colors only; the bullet's ``*`` is taken from ``BULLET_MARK``, as the
+keywords are from their terminals. Color is a presentation/styling
+choice, not a semantic transcription of the grammar, so unlike
 gen_grammar_latex.py there's no fail-loud staleness check to add here.
 """
 
@@ -142,7 +140,35 @@ def extract_keywords(terminals: list[tuple[str, Node]]) -> list[str]:
     return sorted(unique, key=len, reverse=True)
 
 
-# ── Hand-authored: colors and the bullet marker ──────────────────
+# ── Which terminals contribute markers ───────────────────────────
+#
+# A marker is followed by text of the writer's, as a bullet's `*` is:
+# terminal name -> color-name. The bullet is the one such marker that's
+# safe to highlight (see module docstring for why "#"/"##" are excluded).
+
+_MARKER_TERMINALS: dict[str, str] = {"BULLET_MARK": "notlobbullet"}
+
+
+def extract_markers(
+    terminals: list[tuple[str, Node]],
+) -> list[tuple[str, str]]:
+    """(literal, color-name) for each of _MARKER_TERMINALS, the literal
+    being the one its parsed definition begins with."""
+    by_name = dict(terminals)
+    markers: list[tuple[str, str]] = []
+    for name, color in _MARKER_TERMINALS.items():
+        literal = _leading_literal(by_name[name])
+        if literal is None:
+            raise ValueError(
+                f"terminal {name!r} doesn't start with a literal -- "
+                f"_MARKER_TERMINALS assumes all of these are "
+                f"literal-prefixed"
+            )
+        markers.append((literal, color))
+    return markers
+
+
+# ── Hand-authored: colors ────────────────────────────────────────
 #
 # Muted, print-safe tones chosen to stay distinguishable under
 # grayscale conversion (varying lightness, not just hue) -- a
@@ -154,12 +180,6 @@ _COLORS: dict[str, str] = {
     "notlobsigil": "5B2A6E",    # claim sigils (~example, ~test, ...)
     "notlobbullet": "6E5B1B",   # *
 }
-
-# (pattern, color-name) -- the one variadic marker that's safe to
-# highlight (see module docstring for why "#"/"##" are excluded).
-_VARIADIC_MARKERS: list[tuple[str, str]] = [
-    ("*", "notlobbullet"),
-]
 
 
 def _literate_entry(text: str, color: str) -> str:
@@ -186,7 +206,9 @@ def _literate_entry(text: str, color: str) -> str:
     )
 
 
-def render_listings_language(keywords: list[str]) -> str:
+def render_listings_language(
+    keywords: list[str], markers: list[tuple[str, str]],
+) -> str:
     color_defs = "\n".join(
         f"\\definecolor{{{name}}}{{HTML}}{{{hexcode}}}"
         for name, hexcode in _COLORS.items()
@@ -195,7 +217,7 @@ def render_listings_language(keywords: list[str]) -> str:
     for kw in keywords:
         color = "notlobsigil" if kw.startswith("~") else "notlobstruct"
         literate_lines.append(_literate_entry(kw, color))
-    for text, color in _VARIADIC_MARKERS:
+    for text, color in markers:
         literate_lines.append(_literate_entry(text, color))
     # listings' `literate` value is a bare sequence of {c}{r}{n}
     # triples, delimited only by their own braces -- NOT a
@@ -231,8 +253,8 @@ def render_listings_language(keywords: list[str]) -> str:
 def main() -> None:
     grammar_path = Path(__file__).resolve().parent.parent / "grammar.lark"
     _productions, terminals, _priorities = parse_grammar(grammar_path)
-    keywords = extract_keywords(terminals)
-    print(render_listings_language(keywords), end="")
+    print(render_listings_language(
+        extract_keywords(terminals), extract_markers(terminals)), end="")
 
 
 if __name__ == "__main__":

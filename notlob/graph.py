@@ -95,7 +95,7 @@ from .bindings import (
 )
 from .model import (
     AppendixSection, BindingSection, BulletBlock, Claim, CodeBlock, Module,
-    NamedTest, ProseBlock, Ref, ReferencesSection, Subheading, TestGroup,
+    NamedTest, ProseBlock, Ref, ReferencesSection, Span, Subheading, TestGroup,
     TestsSection,
 )
 
@@ -284,7 +284,8 @@ class Node:
                 run of bare assertions or a named test as written. A symbol
                 holds none, as its lines are in the text of the node that
                 holds it: see :meth:`NameGraph.text`.
-    refs        the references written in a ``PROSE`` leaf, as parsed
+    refs        the references written in a ``PROSE`` or ``BULLETS`` leaf,
+                as parsed
     mode        when a ``RUN`` runs: ``"on-load"`` or ``"on-invocation"``
                 (what a bare ``~run`` means); ``None`` on every other node
     declares    what a ``DECLARATION`` declares (``"language"``,
@@ -765,13 +766,13 @@ class NameGraph:
 
 # ── Content helpers ──────────────────────────────────────────
 
-def _prose_leaf_text(block: ProseBlock) -> str:
-    """A paragraph's text: its spans joined, each reference written with
-    its sigil (``#Label`` or ``##Label``)."""
+def _spans_text(spans: list[Span]) -> str:
+    """Prose spans joined, each reference written with its sigil
+    (``#Label`` or ``##Label``)."""
     return "".join(
         span if isinstance(span, str)
         else ("##" if span.sub else "#") + span.label
-        for span in block.spans
+        for span in spans
     )
 
 
@@ -857,7 +858,7 @@ def _add_prose(
     address = _positional_identity(parent, NodeKind.PROSE, n)
     _add_child(graph, parent, Node(
         address=address,
-        kind=NodeKind.PROSE, text=_prose_leaf_text(block),
+        kind=NodeKind.PROSE, text=_spans_text(block.spans),
         refs=tuple(s for s in block.spans if isinstance(s, Ref)),
         start_line=block.start_line, end_line=block.end_line, file=file,
     ))
@@ -1031,7 +1032,10 @@ def _add_items(
                 parent, NodeKind.BULLETS, ordinals.next(NodeKind.BULLETS))
             _add_child(graph, parent, Node(
                 address=address,
-                kind=NodeKind.BULLETS, text="\n".join(item.items),
+                kind=NodeKind.BULLETS,
+                text="\n".join(_spans_text(spans) for spans in item.items),
+                refs=tuple(span for spans in item.items for span in spans
+                           if isinstance(span, Ref)),
                 start_line=item.start_line, end_line=item.end_line,
                 file=file,
             ))
@@ -1362,17 +1366,18 @@ def claims_to_run(graph: NameGraph, module_address_: str) -> list[ClaimToRun]:
 def add_cites_edges(graph: NameGraph) -> None:
     """Populate CITES edges from prose ``#Label`` cross-references.
 
-    Reads the references each ``PROSE`` leaf holds (``Node.refs``) and
-    resolves each against the graph in the module the leaf is written
-    in.  A resolved reference becomes an ``EdgeKind.CITES`` edge
-    from the leaf that holds it to the node it names: one edge for each
-    leaf and target, carrying every line a reference to it is written on.
+    Reads the references each ``PROSE`` or ``BULLETS`` leaf holds
+    (``Node.refs``) and resolves each against the graph in the module
+    the leaf is written in.  A resolved reference becomes an
+    ``EdgeKind.CITES`` edge from the leaf that holds it to the node it
+    names: one edge for each leaf and target, carrying every line a
+    reference to it is written on.
 
     Must be called after all ``enrich()`` and IMPORTS passes so that
     ``graph.resolve()`` has the full import context available.
     """
     cited: dict[tuple[str, str], set[int]] = {}
-    for leaf in list(graph.nodes(kind=NodeKind.PROSE)):
+    for leaf in [node for node in graph.nodes() if node.refs]:
         context = graph.module_of(leaf.address)
         if context is None:
             continue
@@ -1502,13 +1507,13 @@ def validate_refs(
 ) -> list[RefError]:
     """Return a list of unresolved prose cross-references in *module*.
 
-    Reads the graph: every ``PROSE`` leaf in the module's tree (the
-    body, its subheadings, each ``#Appendix`` and its subheadings, and
-    the commentary in ``#Tests`` and its groups), and calls
-    :meth:`NameGraph.resolve` on each :class:`~notlob.model.Ref` it
-    holds.  *module* is used only for its address.  An error is located
-    at the subheading the paragraph is written in, and at the module for
-    a paragraph written anywhere else.
+    Reads the graph: every ``PROSE`` and ``BULLETS`` leaf in the
+    module's tree (the body, its subheadings, each ``#Appendix`` and its
+    subheadings, and the commentary in ``#Tests`` and its groups), and
+    calls :meth:`NameGraph.resolve` on each :class:`~notlob.model.Ref`
+    it holds.  *module* is used only for its address.  An error is
+    located at the subheading the leaf is written in, and at the module
+    for a leaf written anywhere else.
 
     ``#Label`` references are validated via the full three-step
     resolution order.  ``##Label`` references are validated against
@@ -1520,7 +1525,7 @@ def validate_refs(
     mod_addr = module_address(module.title)
     errors: list[RefError] = []
     for leaf in _descendants(graph, mod_addr):
-        if leaf.kind != NodeKind.PROSE:
+        if not leaf.refs:
             continue
         holder = graph.parent_of(leaf.address)
         location = (holder.address

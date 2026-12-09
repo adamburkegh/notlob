@@ -295,13 +295,29 @@ class TestBulletBlock:
         assert len(m.body) == 1
         block = m.body[0]
         assert isinstance(block, BulletBlock)
-        assert block.items == ["item one", "item two"]
+        assert block.items == [["item one"], ["item two"]]
 
-    def test_lone_asterisk_item_is_empty_string(self):
+    def test_lone_asterisk_item_is_empty(self):
         m = model("#T\n*\n")
         block = m.body[0]
         assert isinstance(block, BulletBlock)
-        assert block.items == [""]
+        assert block.items == [[]]
+
+    def test_an_item_holds_its_references(self):
+        m = model("#T\n* see #Pricing and ##Discounts\n")
+        (item,) = m.body[0].items
+        assert item == ["see ", Ref(label="Pricing", start_line=2),
+                        " and ", Ref(label="Discounts", sub=True,
+                                     start_line=2)]
+
+    def test_a_star_without_a_space_is_prose(self):
+        m = model("#T\n*emphasis* here\n")
+        assert isinstance(m.body[0], ProseBlock)
+
+    def test_lines_of_a_list(self):
+        m = model("#T\n\n* one\n* two\n*\n\nAfter.\n")
+        block = m.body[0]
+        assert (block.start_line, block.end_line) == (3, 5)
 
     def test_blank_between_blocks_separates(self):
         m = model("#T\n* a\n\n* b\n")

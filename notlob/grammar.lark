@@ -24,7 +24,8 @@ property_head: PROPERTY_MARK SPACE NAME EOL
 
 prose_block: prose_line+
 prose_line: (LINE_START_TEXT | PROSE_TEXT | REF)+ BLANK
-bullet_block: BULLET+
+bullet_block: bullet_line+
+bullet_line: BULLET_MARK (prose_line | BLANK)
 
 // ── Post-text ───────────────────────────────────────────────
 
@@ -84,7 +85,8 @@ INDENTED_LINE.8: INDENT REST_OF_LINE
 // An indented `#Title`, only in #References: a listing, not a comment.
 LISTING_LINE.9: INDENT "#" /[^#\s]/ REST_OF_LINE
 BLANK.8: "\n"
-BULLET.8: "*" ("\n" | /[ \t]/ REST_OF_LINE)
+// The one space or tab after the `*` is the mark's; the rest is prose.
+BULLET_MARK.8: /\*[ \t]|\*(?=\n)/
 
 // A reference word starts with an uppercase, titlecase or uncased letter
 // (Lu, Lt, Lo), so `#pricing` and `#café` stay prose. Needs regex=True.

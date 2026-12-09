@@ -373,3 +373,9 @@ class TestBulletBlockWeave:
         out = _weave("#T\n##Section\n* item\n")
         assert "## Section" in out
         assert "* item" in out
+
+    def test_references_render_as_in_prose(self):
+        out = _weave("#T\n##Discounts\n* see #Pricing and ##Discounts\n")
+        prose = _weave("#T\n##Discounts\nsee #Pricing and ##Discounts\n")
+        assert "* see `Pricing` and [Discounts](#discounts)" in out
+        assert "see `Pricing` and [Discounts](#discounts)" in prose

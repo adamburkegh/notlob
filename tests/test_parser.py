@@ -412,6 +412,20 @@ class TestBulletBlock:
         items = meaningful(body(parse(src)))
         assert items[0].data == "bullet_block"
 
+    def test_a_bullet_is_a_mark_and_a_line_of_prose(self):
+        (block,) = meaningful(body(parse("#T\n* see #Pricing\n")))
+        (line,) = block.children
+        mark, text = line.children
+        assert (mark.type, str(mark)) == ("BULLET_MARK", "* ")
+        assert text.data == "prose_line"
+        assert [t.type for t in text.children] == [
+            "PROSE_TEXT", "REF", "BLANK"]
+
+    def test_a_lone_asterisk_is_a_mark_and_a_blank(self):
+        (block,) = meaningful(body(parse("#T\n*\n")))
+        assert [t.type for t in block.children[0].children] == [
+            "BULLET_MARK", "BLANK"]
+
 
 # ── Integration: example files ───────────────────────────────
 

@@ -38,9 +38,8 @@ production list to let drift out of sync.
 What's still hand-maintained, and why
 --------------------------------------
 Terminals defined by a genuine regex (``REF``, ``LINE_START_TEXT``,
-``PROSE_TEXT``, ``LINE_CHAR``, and the anonymous inline character
-classes ``[ \t]`` used inside ``SPACE``/``INDENT``/``BULLET``, and
-``NAME``) cannot be mechanically turned into EBNF -- translating a
+``PROSE_TEXT``, ``LINE_CHAR``, ``BULLET_MARK``, the ``[ \t]+`` of
+``SPACE``/``INDENT``, and ``NAME``) cannot be mechanically turned into EBNF -- translating a
 regex like the lookahead-conditioned prose terminals into readable BNF
 is a judgement call, not a transcription (see notlob/docs/DESIGN.md,
 "The grammar is the specification"). These get a small hand-authored
@@ -247,7 +246,6 @@ def render_bnf_block(productions: list[tuple[str, Node]]) -> str:
 _REGEX_OVERRIDES: dict[str, Node] = {
     r"[^\n]": D("any character other than newline"),
     r"[^#\s]": D("any character other than # or whitespace"),
-    r"[ \t]": Or(NT("Space"), NT("Tab")),
     r"[ \t]+": RepPlus(Or(NT("Space"), NT("Tab"))),
     # A name: no #, and a character that is neither # nor a space at each
     # end, so the line-ending spaces belong to EOL and the spaces before
@@ -257,6 +255,9 @@ _REGEX_OVERRIDES: dict[str, Node] = {
         Opt(Seq(Rep(NT("NonHashLineChar")), NT("NameEdge"))),
     ),
     r"[ \t]*\n": Seq(Rep(Or(NT("Space"), NT("Tab"))), NT("NewLine")),
+    # BULLET_MARK -- a bare `*` only at the end of a line, a lookahead
+    # left to _DISAMBIGUATION's prose.
+    r"\*[ \t]|\*(?=\n)": Seq(T("*"), Opt(Or(NT("Space"), NT("Tab")))),
     # REF -- deliberately omits the "not preceded by a word char or /"
     # lookbehind from the formal grammar; that constraint is prose-only
     # (see _DISAMBIGUATION), not expressible with EBNF's own operators.
@@ -304,7 +305,7 @@ _PRIORITY_TIERS: dict[int, list[str]] = {
          "APPENDIX_MARK"],
     10: ["MOD_MARK", "SUB_MARK", "SIGIL", "PROPERTY_MARK", "TEST_MARK"],
     9: ["LISTING_LINE"],
-    8: ["INDENTED_LINE", "BLANK", "BULLET"],
+    8: ["INDENTED_LINE", "BLANK", "BULLET_MARK"],
     5: ["REF"],
     1: ["LINE_START_TEXT", "PROSE_TEXT"],
 }
@@ -557,7 +558,9 @@ _DISAMBIGUATION_REST = r"""
     input; \synt{PROSE\_TEXT} may not begin in that position (reserved
     for \synt{LINE\_START\_TEXT}); \synt{REF} may not be immediately
     preceded by a word character or \term{/} (so it does not match
-    inside identifiers or URLs).
+    inside identifiers or URLs); a \synt{BULLET\_MARK} with no space or
+    tab after its \term{*} must be immediately followed by a
+    \synt{NewLine} (so \term{*word} is prose).
   \item \textbf{Lookahead-conditioned terminals.} \synt{ProseInitial}
     and \synt{ProseTail} (used by \synt{LINE\_START\_TEXT} and
     \synt{PROSE\_TEXT} respectively) admit \term{\#} and

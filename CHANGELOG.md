@@ -12,6 +12,12 @@ follows [Keep a Changelog](https://keepachangelog.com/).
   is in.
 - The `typos` check no longer reports names that differ only in a number
   at the end, such as `thing1` and `thing2`.
+- **Grammar change.** A `#Name` in a bullet is a live cross-reference, as
+  in a paragraph: it makes a `CITES` edge, a broken one is reported, and
+  weave renders it. In `grammar.lark` the whole-line `BULLET` terminal is
+  gone: a `bullet_line` is a `BULLET_MARK` followed by a `prose_line`, or
+  a `BLANK` for a bare `*`. `BulletBlock.items` now holds each bullet's
+  spans, as `ProseBlock.spans` does, rather than a string.
 
 ## [0.6.0] - 2026-11-06
 

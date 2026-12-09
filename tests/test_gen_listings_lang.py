@@ -19,8 +19,8 @@ import pytest
 
 from notlob.util.gen_grammar_latex import parse_grammar
 from notlob.util.gen_listings_lang import (
-    _VARIADIC_MARKERS,
     extract_keywords,
+    extract_markers,
     render_listings_language,
 )
 
@@ -61,6 +61,16 @@ class TestExtractKeywords:
         assert keywords.count("~property") == 1
 
 
+class TestExtractMarkers:
+    def test_the_bullet_marker_comes_from_the_grammar(self):
+        _, terminals, _priorities = parse_grammar(_GRAMMAR_PATH)
+        assert extract_markers(terminals) == [("*", "notlobbullet")]
+
+    def test_it_is_rendered(self):
+        text = render_listings_language([], [("*", "notlobbullet")])
+        assert r"{*}{{\textcolor{notlobbullet}{*}}}1" in text
+
+
 class TestPrefixSafety:
     def test_no_earlier_entry_shadows_a_later_one(self):
         # This is the property listings' `literate` scanning actually
@@ -70,7 +80,8 @@ class TestPrefixSafety:
         # steal the match.
         _, terminals, _priorities = parse_grammar(_GRAMMAR_PATH)
         keywords = extract_keywords(terminals)
-        full_order = keywords + [text for text, _color in _VARIADIC_MARKERS]
+        full_order = keywords + [
+            text for text, _color in extract_markers(terminals)]
         for i, earlier in enumerate(full_order):
             for later in full_order[i + 1:]:
                 assert not later.startswith(earlier), (
@@ -84,7 +95,8 @@ class TestRenderListingsLanguage:
         # Regression: `literate`'s value is a bare sequence of
         # {c}{r}{n} triples, not a comma-separated list -- a comma
         # between triples breaks listings' own scanning of the option.
-        text = render_listings_language(["~example", "~test"])
+        text = render_listings_language(
+            ["~example", "~test"], [("*", "notlobbullet")])
         literate_section = text.split("literate=", 1)[1].split("basicstyle", 1)[0]
         # every line inside the literate block must not end with a
         # comma (only the very last line before basicstyle= does, as
@@ -101,7 +113,7 @@ class TestRenderListingsLanguage:
         # fails loud rather than silently emitting a broken pattern, in
         # case a caller ever passes a "#"-prefixed keyword in.
         with pytest.raises(ValueError, match="#"):
-            render_listings_language(["~example", "#Tests"])
+            render_listings_language(["~example", "#Tests"], [])
 
     def test_replacement_uses_textcolor_not_bare_color(self):
         # Regression: confirmed via real pdflatex compile that a bare
@@ -109,15 +121,15 @@ class TestRenderListingsLanguage:
         # leaks its color onto every subsequent line in the listing
         # (the whole rest of a multi-line snippet after one match ended
         # up colored). \textcolor{X}{...} is self-contained.
-        text = render_listings_language(["~example"])
+        text = render_listings_language(["~example"], [])
         assert r"\textcolor{notlobsigil}{\textasciitilde{}example}" in text
         assert "\\color{notlobsigil}\\textasciitilde" not in text
 
     def test_produces_valid_lstdefinelanguage_block(self):
-        text = render_listings_language(["~example"])
+        text = render_listings_language(["~example"], [])
         assert "\\lstdefinelanguage{notlob}{" in text
         assert text.strip().endswith("}")
 
     def test_tilde_escaped_in_output(self):
-        text = render_listings_language(["~example"])
+        text = render_listings_language(["~example"], [])
         assert r"\textasciitilde{}example" in text

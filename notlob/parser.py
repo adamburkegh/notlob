@@ -4,7 +4,7 @@ Native grammar
 --------------
 ``grammar.lark`` is parsed with Lark's own contextual LALR lexer — every
 structural line-type (the heading markers, ``SIGIL``, ``INDENT``,
-``BLANK``, ``BULLET``, ``SEPARATOR``, the reserved post-text heads) is a
+``BLANK``, ``BULLET_MARK``, ``SEPARATOR``, the reserved post-text heads) is a
 native terminal in the grammar file itself, not a token produced by a
 hand-written Python line classifier. See ``grammar.lark``'s header comment
 for how heading/sigil/prose disambiguation is resolved via terminal

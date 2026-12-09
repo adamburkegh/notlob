@@ -108,10 +108,11 @@ class Claim:
 class BulletBlock:
     """A flush-left bullet list block.
 
-    Each item in *items* is the line text with the leading ``* ``
-    prefix stripped.  Indented bullet lines remain code (INDENTED_LINE tokens).
+    Each item in *items* is the spans of one bullet's text, after the
+    ``* ``: a line of prose, as in a :class:`ProseBlock`, and empty for a
+    bare ``*``.  Indented bullet lines remain code (INDENTED_LINE tokens).
     """
-    items:      list[str]
+    items:      list[list[Span]]
     start_line: int | None = None
     end_line:   int | None = None
 
@@ -441,31 +442,34 @@ def _claim(node: Tree) -> Claim:
     )
 
 
+def _line_spans(line_node: Tree) -> list[Span]:
+    """The spans of one prose_line, less the BLANK that ends it."""
+    spans: list[Span] = []
+    for tok in line_node.children:
+        if tok.type == "BLANK":
+            continue
+        if tok.type == "REF":
+            raw = str(tok)                  # "##Stacking Discounts" or "#Foo"
+            spans.append(Ref(
+                label=raw.lstrip("#").strip(),
+                sub=raw.startswith("##"),
+                start_line=getattr(tok, "line", None),
+            ))
+        else:                               # LINE_START_TEXT, PROSE_TEXT
+            spans.append(str(tok))
+    return spans
+
+
 def _prose_block(node: Tree) -> ProseBlock:
-    # node.children are prose_line Trees.  Flatten their tokens into a
-    # single span list, converting line-terminating BLANK tokens to "\n" string
-    # spans at each line boundary (but not after the final line).
-    # Preserving line structure matters for renderers (weave, LLM
-    # context) that need accurate source text; consumers that only
-    # inspect Ref objects are unaffected.
+    # node.children are prose_line Trees, flattened into one span list
+    # with a "\n" span at each line boundary (but not after the final
+    # line), so renderers (weave, LLM context) keep the source's lines.
     spans: list[Span] = []
     lines = node.children
     for i, line_node in enumerate(lines):
-        last_line = (i == len(lines) - 1)
-        for tok in line_node.children:
-            if tok.type == "BLANK":
-                if not last_line:
-                    spans.append("\n")      # line boundary within block
-            elif tok.type == "REF":
-                raw = str(tok)              # "##Stacking Discounts" or "#Foo"
-                sub = raw.startswith("##")
-                spans.append(Ref(
-                    label=raw.lstrip("#").strip(),
-                    sub=sub,
-                    start_line=getattr(tok, "line", None),
-                ))
-            else:                           # PROSE_TEXT
-                spans.append(str(tok))
+        if i:
+            spans.append("\n")
+        spans.extend(_line_spans(line_node))
     # A paragraph has no blank line in it, so its first and last lines
     # are those of its first and last prose_line; every token of a
     # prose_line is on the one source line.
@@ -477,17 +481,14 @@ def _prose_block(node: Tree) -> ProseBlock:
 
 
 def _bullet_block(node: Tree) -> BulletBlock:
-    first = node.children[0] if node.children else None
-    items = [
-        _text(tok)[2:] if _text(tok).startswith("* ")
-        else _text(tok).lstrip("*")
-        for tok in node.children
-    ]
-    start = _line(first)
+    # Each bullet_line is a BULLET_MARK and then a prose_line, or a BLANK
+    # when the `*` stands alone; every bullet is one line.
+    lines = [line.children for line in node.children]
     return BulletBlock(
-        items=items,
-        start_line=start,
-        end_line=_last_text_line(node.children, start),
+        items=[_line_spans(text) if isinstance(text, Tree) else []
+               for _, text in lines],
+        start_line=_line(lines[0][0]),
+        end_line=_line(lines[-1][0]),
     )
 
 

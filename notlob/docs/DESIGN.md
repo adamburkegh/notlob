@@ -693,8 +693,8 @@ worth running before the claim runner is complete.
 
 `grammar.lark` is the canonical, declarative definition of `.lob` syntax —
 not a thin shell over hand-written Python. Every structural line-type
-(`_MOD_MARK`, `_SUB_MARK`, `SIGIL`, `_TEST_MARK`, `INDENT`, `BLANK`,
-`BULLET`, `SEPARATOR`, the reserved post-text heads) is a native Lark
+(`MOD_MARK`, `SUB_MARK`, `SIGIL`, `TEST_MARK`, `INDENT`, `BLANK`,
+`BULLET_MARK`, `SEPARATOR`, the reserved post-text heads) is a native Lark
 terminal, matched by Lark's own contextual lexer directly against
 source text. `notlob/parser.py` is a thin adapter around that parse —
 normalising raw token values (stripping the newline each line-terminal

@@ -37,6 +37,7 @@ from notlob.model import (
     ProseBlock,
     Ref,
     ReferencesSection,
+    Span,
     Subheading,
     TestGroup,
     TestsSection,
@@ -61,22 +62,25 @@ def _render_ref(ref: Ref) -> str:
 
 # ── Prose rendering ───────────────────────────────────────────
 
+def _spans(spans: list[Span]) -> str:
+    """Render prose spans: text as written (a "\n" span is a line
+    boundary), each reference as Markdown."""
+    return "".join(
+        _render_ref(span) if isinstance(span, Ref) else span
+        for span in spans
+    )
+
+
 def _prose(block: ProseBlock) -> str:
     """Render a prose block as a Markdown paragraph."""
-    parts: list[str] = []
-    for span in block.spans:
-        if isinstance(span, Ref):
-            parts.append(_render_ref(span))
-        else:
-            parts.append(span)       # plain text or "\n" boundary span
-    return "".join(parts)
+    return _spans(block.spans)
 
 
 # ── Bullet rendering ─────────────────────────────────────────
 
 def _bullets(block: BulletBlock) -> str:
     """Render a bullet block as a Markdown unordered list."""
-    return "\n".join(f"* {item}" for item in block.items)
+    return "\n".join(f"* {_spans(item)}" for item in block.items)
 
 
 # ── Code rendering ────────────────────────────────────────────
