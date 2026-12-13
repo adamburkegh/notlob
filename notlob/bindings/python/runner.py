@@ -55,6 +55,7 @@ import ast
 import os
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
 import textwrap
@@ -157,7 +158,17 @@ def _run_harness(
             # below, which only controls how *this* process decodes
             # the bytes it receives back -- it has no effect on how
             # the child encodes them in the first place.
-            child_env = dict(os.environ, PYTHONIOENCODING="utf-8")
+            #
+            # PYTHONUNBUFFERED: the protocol is written with plain
+            # print(), and a pipe is block-buffered, so a child killed
+            # outright (SIGKILL from the OOM killer, a segfault in a C
+            # extension, os._exit) would lose whatever was still in its
+            # buffer -- including the CLAIM line of the claim that was
+            # running. Unbuffered, everything the child printed reaches
+            # the parent, so the parser knows where the run stopped.
+            child_env = dict(
+                os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1",
+            )
             proc = subprocess.run(
                 [interpreter, str(tmp_path)],
                 capture_output=True,
@@ -168,8 +179,15 @@ def _run_harness(
                 env=child_env,
             )
             return proc.stdout, proc.stderr, proc.returncode
-        except subprocess.TimeoutExpired:
-            return "", f"timeout after {timeout}s", 1
+        except subprocess.TimeoutExpired as exc:
+            # Keep what the child reported before it was killed: the
+            # claims it finished are real results, and the last CLAIM
+            # line names the claim that ran too long. (The partial
+            # output arrives as bytes even in text mode.)
+            partial = exc.stdout or ""
+            if isinstance(partial, bytes):
+                partial = partial.decode("utf-8", errors="replace")
+            return partial, f"timeout after {timeout}s", 1
         except FileNotFoundError as exc:
             return "", str(exc), 1
     finally:
@@ -235,11 +253,60 @@ def _is_statement_not_assertion(expr: str) -> bool:
         return False
 
 
+def _why_stopped(stderr: str, returncode: int) -> str:
+    """Why a harness stopped before reporting every claim, as far as
+    the parent can tell: the child's own traceback if it left one,
+    otherwise the signal that killed it or the code it exited with.
+    The child can't be relied on to say -- it is the thing that
+    stopped."""
+    text = stderr.strip()
+    if text:
+        return text
+    if returncode < 0:
+        try:
+            name = signal.Signals(-returncode).name
+        except ValueError:
+            name = str(-returncode)
+        return f"the harness was killed by signal {name}"
+    return f"the harness exited with code {returncode}"
+
+
+def _not_run(
+    unreported: Sequence[tuple[Any, ...]],
+    results: list[ClaimResult],
+    stderr: str,
+    returncode: int,
+    file_path: str | None,
+) -> list[ClaimResult]:
+    """An ERROR for every claim the harness was given but never reported
+    on: the run stopped before reaching it. Every claim submitted gets a
+    result -- a claim that vanished from the report would be counted as
+    neither passing nor failing, and a run whose last reported claim
+    happened to pass would come out green."""
+    if not unreported:
+        return []
+    last = results[-1] if results else None
+    where = (f" at {last.address}, line {last.source_line}"
+             if last is not None else "")
+    reason = _why_stopped(stderr, returncode).splitlines()[-1]
+    return [
+        ClaimResult(
+            address=addr, line=line, status=Status.ERROR,
+            error=RuntimeError(
+                f"not run: the harness stopped{where} ({reason})"
+            ),
+            source_line=sl, file_path=file_path,
+        )
+        for addr, line, sl, *_ in unreported
+    ]
+
+
 def _parse_protocol(
     stdout: str,
     stderr: str,
     assertions: list[tuple[str, str, int | None]],
     file_path: str | None,
+    returncode: int = 0,
 ) -> list[ClaimResult]:
     """Parse the CLAIM/PASS/FAIL/ERROR protocol for boolean assertions
     (``~example``/``#Tests``) into ``ClaimResult`` objects.
@@ -251,9 +318,12 @@ def _parse_protocol(
 
     or ``FAIL\\t<lhs_repr>\\t<rhs_repr>`` / ``ERROR\\t<type>\\t<message>``
     in place of ``PASS``. A CLAIM line with no following result line
-    indicates a crash mid-run. If stdout has no CLAIM lines at all,
-    the module failed to load -- reported as a single ``<assembly>``
-    error, matching the previous in-process behaviour.
+    indicates a crash mid-run: that claim is an ERROR, and every
+    assertion after it, which never ran, is an ERROR too (``_not_run``),
+    so a run that stops early never reports fewer claims than it was
+    given. If stdout has no CLAIM lines at all, the module failed to
+    load -- reported as a single ``<assembly>`` error, matching the
+    previous in-process behaviour.
     """
     results: list[ClaimResult] = []
     lines = stdout.splitlines()
@@ -311,10 +381,9 @@ def _parse_protocol(
                         source_line=sl, file_path=file_path,
                     ))
             else:
-                err_msg = stderr.strip() or "runtime error (no result)"
                 results.append(ClaimResult(
                     address=addr, line=expr, status=Status.ERROR,
-                    error=RuntimeError(err_msg),
+                    error=RuntimeError(_why_stopped(stderr, returncode)),
                     source_line=sl, file_path=file_path,
                 ))
         i += 1
@@ -327,7 +396,11 @@ def _parse_protocol(
             error=RuntimeError(err_msg),
             source_line=sl, file_path=file_path,
         ))
+        return results
 
+    results += _not_run(
+        assertions[claim_n:], results, stderr, returncode, file_path,
+    )
     return results
 
 
@@ -336,12 +409,15 @@ def _parse_property_protocol(
     stderr: str,
     properties: list[tuple[str, str, int | None, str]],
     file_path: str | None,
+    returncode: int = 0,
 ) -> list[ClaimResult]:
     """Parse the CLAIM/PASS/FAIL/ERROR protocol for ``~property``
     claims. Unlike a boolean assertion, a property has no natural left/
     right side -- a FAIL line carries ``(exc_type, exc_message)``
     instead, stored on ``ClaimResult.error`` (matching the previous
     in-process ``error=exc`` behaviour), not ``.left``/``.right``.
+    As with ``_parse_protocol``, a property the harness never reported
+    on is an ERROR, not a gap in the report.
     """
     results: list[ClaimResult] = []
     lines = stdout.splitlines()
@@ -402,10 +478,9 @@ def _parse_property_protocol(
                         source_line=sl, file_path=file_path,
                     ))
             else:
-                err_msg = stderr.strip() or "runtime error (no result)"
                 results.append(ClaimResult(
                     address=addr, line=sigil, status=Status.ERROR,
-                    error=RuntimeError(err_msg),
+                    error=RuntimeError(_why_stopped(stderr, returncode)),
                     source_line=sl, file_path=file_path,
                 ))
         i += 1
@@ -418,7 +493,11 @@ def _parse_property_protocol(
             error=RuntimeError(err_msg),
             source_line=sl, file_path=file_path,
         ))
+        return results
 
+    results += _not_run(
+        properties[claim_n:], results, stderr, returncode, file_path,
+    )
     return results
 
 
@@ -521,10 +600,10 @@ def run_examples(
         source, assertions, _notlob_site_packages(),
     )
     keep_path = (keep_dir / "_examples.py") if keep_dir else None
-    stdout, stderr, _rc = _run_harness(script, keep_path=keep_path)
+    stdout, stderr, rc = _run_harness(script, keep_path=keep_path)
 
     fp = str(file_path) if file_path else None
-    return _parse_protocol(stdout, stderr, assertions, fp)
+    return _parse_protocol(stdout, stderr, assertions, fp, returncode=rc)
 
 
 def run_tests(
@@ -566,10 +645,10 @@ def run_tests(
     source = _module_source(module, deps, file_path)
     script = build_tests_harness(source, assertions, _notlob_site_packages())
     keep_path = (keep_dir / "_tests.py") if keep_dir else None
-    stdout, stderr, _rc = _run_harness(script, keep_path=keep_path)
+    stdout, stderr, rc = _run_harness(script, keep_path=keep_path)
 
     fp = str(file_path) if file_path else None
-    return _parse_protocol(stdout, stderr, assertions, fp)
+    return _parse_protocol(stdout, stderr, assertions, fp, returncode=rc)
 
 
 def run_properties(
@@ -613,7 +692,9 @@ def run_properties(
         source, properties, _notlob_site_packages(),
     )
     keep_path = (keep_dir / "_properties.py") if keep_dir else None
-    stdout, stderr, _rc = _run_harness(script, keep_path=keep_path)
+    stdout, stderr, rc = _run_harness(script, keep_path=keep_path)
 
     fp = str(file_path) if file_path else None
-    return _parse_property_protocol(stdout, stderr, properties, fp)
+    return _parse_property_protocol(
+        stdout, stderr, properties, fp, returncode=rc,
+    )
