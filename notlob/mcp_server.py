@@ -32,7 +32,7 @@ from notlob.commands import (
 
 # ── Tool definitions ─────────────────────────────────────────
 
-class _Tool(NamedTuple):
+class Tool(NamedTuple):
     """A command offered as a tool. Its name is the command line:
     ``query cited-by`` is ``notlob_query_cited_by``. Its *properties* are
     the options and arguments of that command, under the name the command
@@ -76,7 +76,7 @@ def _lists(**properties: dict) -> dict[str, dict]:
 
 
 _TOOL_LIST = [
-    _Tool(
+    Tool(
         ("test",), cmd_test,
         "Run all claims (examples, properties, #Tests) in a module or the "
         "whole project. Answers in text, a line a claim: its status, file "
@@ -100,7 +100,7 @@ _TOOL_LIST = [
                 ("text", "json"), "a line a claim and the count"),
         },
     ),
-    _Tool(
+    Tool(
         ("check",), cmd_check,
         "Run semantic consistency checks on the project name-graph: "
         "unused imports (error), typos, naming conventions, similar "
@@ -116,7 +116,7 @@ _TOOL_LIST = [
             "format": _format(("text", "json"), "a line a finding"),
         },
     ),
-    _Tool(
+    Tool(
         ("graph",), cmd_graph,
         "Show the package name-graph. Answers in text: each file, then "
         "its headings, symbols and claims, indented by what is written in "
@@ -144,7 +144,7 @@ _TOOL_LIST = [
                 GRAPH_FORMATS, "each file's outline, a line a node"),
         },
     ),
-    _Tool(
+    Tool(
         ("query", "search"), cmd_query_search,
         "Search nodes by name pattern (fnmatch); bare words auto-wrap "
         "as *pattern* for substring matching. Answers in text, "
@@ -162,7 +162,7 @@ _TOOL_LIST = [
         ),
         ("pattern",),
     ),
-    _Tool(
+    Tool(
         ("query", "content"), cmd_query_content,
         "Show the source at a name-graph address, as written. Answers in "
         "text: the file, with the line the node starts at when that is "
@@ -184,7 +184,7 @@ _TOOL_LIST = [
         },
         ("address",),
     ),
-    _Tool(
+    Tool(
         ("query", "children"), cmd_query_children,
         "List the targets of the edges of a kind from a node: its "
         "children by default. Answers in text, " + _LISTS
@@ -199,7 +199,7 @@ _TOOL_LIST = [
         ),
         ("address",),
     ),
-    _Tool(
+    Tool(
         ("query", "imports"), cmd_query_imports,
         "List the modules a module imports. Answers in text, " + _LISTS
         + ", the line being the listing that imports it; format json for "
@@ -207,7 +207,7 @@ _TOOL_LIST = [
         _lists(address=_MODULE),
         ("address",),
     ),
-    _Tool(
+    Tool(
         ("query", "imported-by"), cmd_query_imported_by,
         "List the modules that import a module. Answers in text, "
         + _LISTS + ", the line being the listing that imports it; "
@@ -215,7 +215,7 @@ _TOOL_LIST = [
         _lists(address=_MODULE),
         ("address",),
     ),
-    _Tool(
+    Tool(
         ("query", "callers"), cmd_query_callers,
         "List the nodes that use a symbol. Answers in text, " + _LISTS
         + ", the line being where it is used; format json for an array "
@@ -223,7 +223,7 @@ _TOOL_LIST = [
         _lists(address=_ADDRESS),
         ("address",),
     ),
-    _Tool(
+    Tool(
         ("query", "callees"), cmd_query_callees,
         "List the nodes a node uses. Answers in text, " + _LISTS
         + ", the line being where it is used; format json for an array "
@@ -231,7 +231,7 @@ _TOOL_LIST = [
         _lists(address=_ADDRESS),
         ("address",),
     ),
-    _Tool(
+    Tool(
         ("query", "cites"), cmd_query_cites,
         "List the nodes a node cites in its prose with #Label. Answers in "
         "text, " + _LISTS + ", the line being the citation; format json "
@@ -239,7 +239,7 @@ _TOOL_LIST = [
         _lists(address=_ADDRESS),
         ("address",),
     ),
-    _Tool(
+    Tool(
         ("query", "cited-by"), cmd_query_cited_by,
         "List the nodes whose prose cites a node. Answers in text, "
         + _LISTS + ", the line being the first citation; format json "

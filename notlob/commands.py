@@ -29,6 +29,7 @@ import tempfile
 from functools import lru_cache
 from importlib.metadata import entry_points
 from pathlib import Path
+from typing import NamedTuple
 
 from notlob import (
     build, enrich, from_tree, parse_file, validate_refs,
@@ -1043,19 +1044,26 @@ def _build_header(
     )
 
 
+class Built(NamedTuple):
+    """What building one module came to."""
+    path:     Path | None  # the artifact; None when none was written
+    is_entry: bool         # the module has a ``~run``
+    failed:   bool         # False for a module with no code to build
+
+
 def _build_one(
     path:       Path,
     kit,
     output_dir: Path,
     graph:      NameGraph | None = None,
     collisions: list | None      = None,
-) -> tuple[Path | None, bool]:
+) -> Built:
     """Build a single module and write the artifact to *output_dir*.
 
-    Returns ``(output path, is an entry point)``: the path is None on
-    error, and a module is an entry point when it has a ``~run``.
-    Prints ``BUILD  <out_path>`` on success, or an ERROR line on failure.
-    A module whose names collide is not built.
+    A module is an entry point when it has a ``~run``. Prints
+    ``BUILD  <out_path>`` on success, or an ERROR line on failure. A
+    module with no code writes nothing and has not failed, and a module
+    whose names collide is not built.
 
     *graph* is the package graph of the project the module is in, with
     the *collisions* found building it (see :func:`_package_graph`);
@@ -1065,7 +1073,7 @@ def _build_one(
         module = from_tree(parse_file(path))
     except Exception as exc:
         print(f"ERROR  <parse>  {exc}", file=sys.stderr)
-        return None, False
+        return Built(None, False, True)
 
     collision = _collision_of(path, collisions)
     if graph is None:
@@ -1076,7 +1084,7 @@ def _build_one(
             collision = exc
     if collision is not None:
         print(f"ERROR  <names>  {collision}", file=sys.stderr)
-        return None, False
+        return Built(None, False, True)
 
     runs = [c for c in claims_to_run(graph, module_address(module.title))
             if c.kind == "RUN"]
@@ -1084,14 +1092,14 @@ def _build_one(
         graph, module, find_project_root(path), kit)
     if deps_err:
         print(deps_err, file=sys.stderr)
-        return None, False
+        return Built(None, False, True)
     try:
         source = kit.build(module, runs, path, deps=deps)
     except Exception as exc:
         print(f"ERROR  <build>  {exc}", file=sys.stderr)
-        return None, False
+        return Built(None, False, True)
     if not source:
-        return None, False  # prose-only module — skip silently, not an error
+        return Built(None, False, False)
 
     mod_addr = module_address(module.title)
     header   = _build_header(kit.comment_prefix, mod_addr, path.name)
@@ -1100,7 +1108,7 @@ def _build_one(
     output_dir.mkdir(parents=True, exist_ok=True)
     out_path.write_text(header + "\n" + source, encoding="utf-8")
     print(f"BUILD  {out_path}")
-    return out_path, bool(runs)
+    return Built(out_path, bool(runs), False)
 
 
 #: Version of the ``~on-build`` manifest (``notlob/schema/build_manifest.json``).
@@ -1273,12 +1281,16 @@ def cmd_build(
                     file=sys.stderr,
                 )
                 return 1
-        out_path, is_entry = _build_one(
-            path, kit, output_dir, graph, collisions)
-        if out_path is None:
+        built = _build_one(path, kit, output_dir, graph, collisions)
+        if built.failed:
             return 1
-        entry_points = [out_path] if is_entry else []
-        _run_build_hook(binding, root, [out_path], output_dir,
+        if built.path is None:
+            # Asked for this one module, and there is nothing in it to build.
+            print(f"ERROR  <build>  no code to build in {path}",
+                  file=sys.stderr)
+            return 1
+        entry_points = [built.path] if built.is_entry else []
+        _run_build_hook(binding, root, [built.path], output_dir,
                         entry_points=entry_points)
         return 0
 
@@ -1330,14 +1342,13 @@ def cmd_build(
     for lob_path in sorted(root.glob("**/*.lob")):
         if lob_path.name == "binding.lob":
             continue
-        out_path, is_entry = _build_one(
-            lob_path, kit, output_dir, graph, collisions)
-        if out_path is not None:
-            artifacts.append(out_path)
-            if is_entry:
-                entry_points.append(out_path)
-        else:
+        built = _build_one(lob_path, kit, output_dir, graph, collisions)
+        if built.failed:
             rc = 1
+        elif built.path is not None:
+            artifacts.append(built.path)
+            if built.is_entry:
+                entry_points.append(built.path)
     _run_build_hook(binding, root, artifacts, output_dir,
                     entry_points=entry_points)
     return rc

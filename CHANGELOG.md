@@ -24,6 +24,11 @@ follows [Keep a Changelog](https://keepachangelog.com/).
   as errors.
 - TypeScript: a `~property` block can be async, with `await` or `return`. A
   failing async property used to be reported as passing.
+- `notlob build` of a whole project exited 1, saying nothing, when any module
+  was only prose. Such a module builds to nothing, which is not a failure.
+  Building one prose-only module by name still exits 1, and now says why.
+- The `references` check no longer takes a word of a cited heading, as in
+  `#Reading The Entries`, for a mention of a symbol of that name.
 
 ## [0.6.0] - 2026-11-06
 

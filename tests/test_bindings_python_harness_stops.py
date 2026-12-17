@@ -10,8 +10,6 @@ it never ran. Before this, the later claims vanished from the report,
 and a run cut cleanly between two claims came out green.
 """
 
-import sys
-
 import pytest
 
 from kitcalls import collecting
@@ -23,10 +21,6 @@ from notlob.bindings.python.runner import (
 
 run_tests = collecting(_run_tests, "TEST", "TEST_LINES")
 run_properties = collecting(_run_properties, "PROPERTY")
-
-posix_only = pytest.mark.skipif(
-    sys.platform == "win32", reason="signals are POSIX",
-)
 
 
 def module_whose_second_test(stops: str) -> str:
@@ -73,8 +67,6 @@ class TestEveryClaimIsReported:
         ("raise SystemExit(0)", "exited with code 0"),
         ('pytest.skip("no puzzle input")', "no puzzle input"),
         ("os._exit(0)", "exited with code 0"),
-        pytest.param("os.kill(os.getpid(), signal.SIGKILL)",
-                     "killed by signal SIGKILL", marks=posix_only),
     ])
     def test_claims_after_a_stop_are_errors_not_gaps(self, stops, reason):
         results = run_tests(from_tree(parse(

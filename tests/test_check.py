@@ -414,6 +414,19 @@ class TestCheckReferences:
         findings = check_references(g)
         assert findings == []
 
+    def test_a_word_of_a_cited_heading_is_not_a_bare_mention(self):
+        """`#Reading The Entries` is a reference, to a heading: the
+        `Entries` in it is part of that, not a mention of the class."""
+        g = self._graph(
+            "#Test\n\n"
+            "See #Reading The Entries for how they are read.\n\n"
+            "    class Entries:\n"
+            "        pass\n\n"
+            "##Reading The Entries\n\n"
+            "Nothing else here.\n"
+        )
+        assert check_references(g) == []
+
 
 # ── check_imports ────────────────────────────────────────────
 

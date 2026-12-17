@@ -138,11 +138,12 @@ class TestCmdBuildPython:
         cmd_build(lob, out)
         assert (out / "pkg_utils.py").exists()
 
-    def test_empty_module_returns_error(self, tmp_path):
+    def test_empty_module_returns_error(self, tmp_path, capsys):
         root = _py_project(tmp_path)
         lob = _write(root, "empty.lob", "#Empty\n\nJust prose, no code.\n")
         out = tmp_path / "dist"
         assert cmd_build(lob, out) == 1
+        assert "no code to build" in capsys.readouterr().err
 
     def test_claims_not_in_output(self, tmp_path):
         """~example and ~property blocks are not written to the build output."""
@@ -496,3 +497,34 @@ class TestCmdBuildProjectMode:
         _write(root, "thing.lob", "#Thing\n\n    x = 1\n")
         monkeypatch.chdir(root)
         assert cmd_build(output_dir=tmp_path / "dist") == 0
+
+    def test_a_module_with_no_code_is_not_a_failure(
+        self, tmp_path, monkeypatch,
+    ):
+        """A project may hold modules that are only prose: they build to
+        nothing, and that is not why a build fails."""
+        root = _py_project(tmp_path)
+        _write(root, "alpha.lob", "#Alpha\n\n    x = 1\n")
+        _write(root, "notes.lob", "#Notes\n\nJust prose, no code.\n")
+        out = tmp_path / "dist"
+        monkeypatch.chdir(root)
+        assert cmd_build(output_dir=out) == 0
+        assert (out / "alpha.py").exists()
+        assert not (out / "notes.py").exists()
+
+    def test_a_module_that_fails_still_fails_the_build(
+        self, tmp_path, monkeypatch, capsys,
+    ):
+        root = _hs_project(tmp_path)
+        _write(root, "notes.lob", "#Notes\n\nJust prose, no code.\n")
+        _write(root, "thing.lob", (
+            "#Thing\n\n"
+            "    greet :: String\n"
+            "    greet = \"hi\"\n\n"
+            "~run on-load\n"
+            "    main :: IO ()\n"
+            "    main = putStrLn greet\n"
+        ))
+        monkeypatch.chdir(root)
+        assert cmd_build(output_dir=tmp_path / "dist") == 1
+        assert "on-load" in capsys.readouterr().err

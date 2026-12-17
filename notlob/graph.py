@@ -778,7 +778,7 @@ def _spans_text(spans: list[Span]) -> str:
 
 # ── Structure ────────────────────────────────────────────────
 
-class _Ordinals:
+class Ordinals:
     """Counts the nodes of one parent that have positional addresses, per
     kind, from 1."""
 
@@ -804,7 +804,7 @@ _CLAIM_NODE_KINDS = {
 
 
 def _claim_identity(
-    graph: NameGraph, claim: Claim, parent: str, ordinals: _Ordinals,
+    graph: NameGraph, claim: Claim, parent: str, ordinals: Ordinals,
 ) -> tuple[str, NodeKind, str | None]:
     """``(address, kind, name)`` of *claim* written in the node at
     *parent*. Every ``~run`` (bare, ``on-load`` or ``on-invocation``) is a
@@ -955,7 +955,7 @@ def _add_references(
         start_line=section.start_line, end_line=section.end_line,
         file=file,
     ))
-    ordinals = _Ordinals()
+    ordinals = Ordinals()
     for listing in section.listings:
         listing_address = _positional_identity(
             address, NodeKind.LISTING, ordinals.next(NodeKind.LISTING))
@@ -981,7 +981,7 @@ def _add_binding(
         start_line=section.start_line, end_line=section.end_line,
         file=file,
     ))
-    ordinals = _Ordinals()
+    ordinals = Ordinals()
     for declaration in section.declarations:
         decl_address = _positional_identity(
             address, NodeKind.DECLARATION,
@@ -1003,7 +1003,7 @@ def _add_items(
 ) -> None:
     """Add the elements of a body (a module's, a subheading's or an
     appendix's) as children of the node at *parent*."""
-    ordinals = _Ordinals()
+    ordinals = Ordinals()
     for item in items:
         if isinstance(item, Subheading):
             sub_addr = named_address(graph.scope_of(parent), item.title)
@@ -1085,7 +1085,7 @@ def _add_assertions(
     ``~test`` a ``TEST``, which has its name. *offsets* maps an item's
     index to its line.
     """
-    ordinals = _Ordinals()
+    ordinals = Ordinals()
     i = 0
     while i < len(items):
         item = items[i]
@@ -1200,7 +1200,7 @@ def _add_imports(
         module_address(module.title), NodeKind.REFERENCES)
     if section is None or node is None:
         return
-    ordinals = _Ordinals()
+    ordinals = Ordinals()
     for text, first_line in split_imports(section.imports):
         address = _positional_identity(
             node.address, NodeKind.IMPORT, ordinals.next(NodeKind.IMPORT))

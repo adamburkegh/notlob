@@ -324,6 +324,21 @@ _MIN_REF_NAME_LENGTH = 4
 _REFABLE = re.compile(r'^[A-Z][A-Za-z0-9_]*$')
 
 
+def _outside_references(graph: NameGraph, address: str) -> str:
+    """The prose written in the module or section at *address*, less each
+    reference it holds."""
+    blocks = []
+    for node in graph.children(address):
+        if node.kind not in (NodeKind.PROSE, NodeKind.BULLETS):
+            continue
+        text = node.text or ""
+        # The longest first, so `#Foo Bar` goes whole before `#Foo`.
+        for ref in sorted(node.refs, key=lambda r: -len(r.label)):
+            text = text.replace(("##" if ref.sub else "#") + ref.label, " ")
+        blocks.append(text)
+    return " ".join(blocks)
+
+
 def check_references(
     graph: NameGraph,
     root: Path | None = None,
@@ -353,19 +368,21 @@ def check_references(
         if not symbols:
             continue
 
-        prose_parts = [graph.prose(mod_node.address)]
-        prose_parts += [graph.prose(s.address)
-                        for s in graph.sections(mod_node.address)]
-        prose = " ".join(p for p in prose_parts if p)
+        addresses = [mod_node.address]
+        addresses += [s.address for s in graph.sections(mod_node.address)]
+        prose = " ".join(p for a in addresses if (p := graph.prose(a)))
         if not prose:
             continue
+        # A word inside a reference (`#Reading The Entries`) belongs to
+        # the reference, not to a mention of a symbol of that name.
+        mentions = " ".join(_outside_references(graph, a) for a in addresses)
 
         for sym in symbols:
             ref_pat = re.compile(r"#" + re.escape(sym) + r"\b")
             if ref_pat.search(prose):
                 continue
             bare_pat = re.compile(r"(?<!#)\b" + re.escape(sym) + r"\b")
-            if bare_pat.search(prose):
+            if bare_pat.search(mentions):
                 findings.append(Finding(
                     check="references",
                     message=(

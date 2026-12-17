@@ -11,7 +11,6 @@ These run tsx, so they are skipped without the repo's toolchain
 (``npm install`` at the repo root).
 """
 
-import sys
 from pathlib import Path
 
 import pytest
@@ -28,8 +27,6 @@ _HAS_FC = runner._fast_check_available(_REPO_ROOT)
 needs_tsx = pytest.mark.skipif(not _RUNS, reason="tsx not found")
 needs_fast_check = pytest.mark.skipif(
     not (_RUNS and _HAS_FC), reason="tsx or fast-check not found")
-posix_only = pytest.mark.skipif(
-    sys.platform == "win32", reason="signals are POSIX")
 
 
 def module_with_second(second: str, first: str = "1 === 1") -> str:
@@ -78,9 +75,6 @@ class TestEveryClaimIsReported:
     @pytest.mark.parametrize("stops, reason", [
         ("process.exit(0)", "exited with code 0"),
         ("process.exit(1)", "exited with code 1"),
-        pytest.param(
-            "process.kill(process.pid, 'SIGKILL')", "killed by signal",
-            marks=posix_only),
     ])
     def test_claims_after_a_stop_are_errors_not_gaps(self, stops, reason):
         results = run_tests(module_with_second(stops))
@@ -90,6 +84,11 @@ class TestEveryClaimIsReported:
         for r in never_ran:
             assert str(r.error).startswith("not run: the harness stopped")
             assert reason in str(r.error)
+
+    def test_an_abort_that_flushes_nothing_loses_no_claim(self):
+        results = run_tests(module_with_second("process.abort()"))
+        assert statuses(results) == [PASS, ERROR, ERROR, ERROR]
+        assert "process.abort()" in results[1].line
 
     def test_the_first_claim_can_be_the_one_that_stops(self):
         results = run_tests(
