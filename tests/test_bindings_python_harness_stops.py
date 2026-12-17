@@ -109,6 +109,20 @@ class TestEveryClaimIsReported:
         assert "timeout after 2s" in str(results[1].error)
         assert "not run" in str(results[2].error)
 
+    def test_a_nonzero_exit_after_every_claim_is_not_a_pass(self):
+        results = run_tests(from_tree(parse(
+            "#T\n\n"
+            "    import atexit\n"
+            "    import os\n\n"
+            "    atexit.register(lambda: os._exit(3))\n\n"
+            "---\n\n"
+            "#Tests\n"
+            "    1 == 1\n"
+            "    2 == 2\n"
+        )))
+        assert statuses(results) == [Status.PASS, Status.PASS, Status.ERROR]
+        assert "exited with code 3" in str(results[2].error)
+
     def test_a_property_that_exits_does_not_hide_the_next(self):
         src = (
             "#T\n"

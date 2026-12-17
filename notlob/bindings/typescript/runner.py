@@ -35,8 +35,10 @@ For boolean expressions (no root ``===``), the line is a bare ``FAIL``
 with no values (lhs=None, rhs=None in the ClaimResult), so the report
 does not show a ``right: None`` that would read as a missing side.
 
-A compile / startup error (non-zero exit, no CLAIM lines in stdout) is
-reported as a single ERROR result with line ``'<assembly>'``.
+A compile / startup error (no CLAIM lines in stdout) is reported as a
+single ERROR result with line ``'<assembly>'``.  A run that stops
+part-way, or exits non-zero after reporting every claim, is held to
+``notlob.bindings.reconcile``: no claim goes without a result.
 
 Left/right extraction
 ---------------------
@@ -51,8 +53,9 @@ Properties
 ``run_properties`` uses fast-check, which is part of the TypeScript
 binding toolchain.  No ``~property-testing`` declaration is needed in
 ``binding.lob`` — ``~language typescript`` is sufficient.  Each
-``~property`` block is wrapped in a ``fc.assert`` harness and executed
-via tsx.  If fast-check is not installed, every ``~property`` claim
+``~property`` block is the body of an async function, awaited in turn,
+so it may ``await`` or ``return`` an async property, and is executed via
+tsx.  If fast-check is not installed, every ``~property`` claim
 receives ``Status.ERROR``.
 """
 
@@ -67,7 +70,7 @@ import textwrap
 from pathlib import Path
 from typing import Any, Generator, Sequence
 
-from notlob.bindings import ClaimResult, ClaimToRun, Status
+from notlob.bindings import ClaimResult, ClaimToRun, Status, reconcile
 from notlob.graph import module_address
 from notlob.model import Module
 from notlob.bindings.typescript.assemble import assemble
@@ -106,14 +109,14 @@ function __safeStr(v: unknown): string {
 _PROPERTY_HARNESS_HEADER = """\
 import * as fc from 'fast-check';
 
-function __runProperty(
+async function __runProperty(
   addr: string,
   expr: string,
-  fn:   () => void,
-): void {
+  fn:   () => Promise<unknown>,
+): Promise<void> {
   process.stdout.write('CLAIM\\t' + addr + '\\t' + expr + '\\n');
   try {
-    fn();
+    await fn();
     process.stdout.write('PASS\\n');
   } catch (e: unknown) {
     const msg = e instanceof Error ? e.message : String(e);
@@ -286,27 +289,36 @@ def _build_harness(module_source: str, claim_calls: list[str]) -> str:
 def _property_call(addr: str, sigil: str, lines: list[str]) -> str:
     """Return a ``__runProperty(...)`` TypeScript call for a ~property block.
 
-    The entire block body is passed as a zero-argument arrow function so
-    the harness can catch fast-check assertion failures and report them
-    via the CLAIM protocol.  ``fc`` is available in scope via the
-    property harness import.
+    The entire block body is passed as a zero-argument async arrow
+    function so the harness can catch fast-check assertion failures and
+    report them via the CLAIM protocol, and so the body may ``await``
+    or ``return`` an async property.  ``fc`` is available in scope via
+    the property harness import.
     """
     addr_s  = json.dumps(addr)
     sigil_s = json.dumps(sigil)
     body    = textwrap.indent(textwrap.dedent('\n'.join(lines)), '  ')
     return (
-        f'__runProperty({addr_s}, {sigil_s}, () => {{\n'
+        f'__runProperty({addr_s}, {sigil_s}, async () => {{\n'
         f'{body}\n'
         f'}});\n'
     )
 
 
 def _build_property_harness(module_source: str, property_calls: list[str]) -> str:
-    """Combine module source, property harness header, and property calls."""
+    """Combine module source, property harness header, and property calls.
+
+    The calls run one after another inside an async function: a property
+    may be async, and tsx runs this file as CommonJS, where top-level
+    ``await`` is not available.  It starts with ``void`` because the
+    module source may end without a semicolon, and a line that began
+    with ``(`` would then be a call on its last expression.
+    """
     parts = [_PROPERTY_HARNESS_HEADER]
     if module_source:
         parts.append(module_source)
-    parts.append('\n'.join(property_calls))
+    awaited = ''.join(f'  await {call}' for call in property_calls)
+    parts.append(f'void (async () => {{\n{awaited}}})();')
     return '\n\n'.join(parts)
 
 
@@ -315,25 +327,32 @@ def _build_property_harness(module_source: str, property_calls: list[str]) -> st
 def _parse_output(
     stdout:        str,
     stderr:        str,
+    returncode:    int,
+    expected:      Sequence[tuple[str, str, int | None]],
     fallback_addr: str,
-    source_lines:  list[int | None] | None = None,
     file_path:     Path | None = None,
 ) -> list[ClaimResult]:
-    """Parse the CLAIM/PASS/FAIL/ERROR protocol from *stdout*."""
+    """Parse the CLAIM/PASS/FAIL/ERROR protocol from *stdout*.
+
+    *expected* is the ``(address, line, source_line)`` of each claim the
+    harness was given. A run that stops early, or does not exit cleanly,
+    never reports fewer claims than it was given
+    (``notlob.bindings.reconcile``); one that printed no CLAIM line at
+    all is a single ``<assembly>`` error.
+    """
     fp = str(file_path) if file_path else None
     results: list[ClaimResult] = []
     lines = stdout.splitlines()
     i = 0
     claim_n = 0
+    running = False
     while i < len(lines):
         line = lines[i]
         if line.startswith('CLAIM\t'):
             parts = line.split('\t', 2)
             addr  = parts[1] if len(parts) > 1 else fallback_addr
             expr  = parts[2] if len(parts) > 2 else ''
-            sl = (source_lines[claim_n]
-                  if source_lines and claim_n < len(source_lines)
-                  else None)
+            sl = expected[claim_n][2] if claim_n < len(expected) else None
             claim_n += 1
             i += 1
             if i < len(lines):
@@ -369,8 +388,14 @@ def _parse_output(
                         error=Exception(f'unexpected output: {res!r}'),
                         source_line=sl, file_path=fp,
                     ))
+            else:
+                running = True
         i += 1
-    return results
+    if not claim_n and expected:
+        return _assembly_error(fallback_addr, stderr, file_path)
+    return reconcile(
+        results, expected, stderr, returncode, fp, running=running,
+    )
 
 
 def _dejson(s: str) -> Any:
@@ -400,20 +425,21 @@ def _assembly_error(
 
 def _claim_calls(
     claims: Sequence[ClaimToRun],
-) -> tuple[list[str], list[int | None]]:
+) -> tuple[list[str], list[tuple[str, str, int | None]]]:
     """The ``__runClaim(...)`` call for every assertion of the
-    ``~example`` claims and tests in *claims*, and the line each is on.
-    A claim is split into its assertions by this language's own rule
-    (``_iter_assertions``)."""
+    ``~example`` claims and tests in *claims*, and each one's
+    ``(address, assertion, line)``. A claim is split into its assertions
+    by this language's own rule (``_iter_assertions``)."""
     calls: list[str] = []
-    lines: list[int | None] = []
+    expected: list[tuple[str, str, int | None]] = []
     for claim in claims:
         for expr, offset in _iter_assertions(claim.lines):
             calls.append(_claim_call(claim.address, expr))
-            lines.append(
-                (claim.first_line + offset) if claim.first_line else None
-            )
-    return calls, lines
+            expected.append((
+                claim.address, expr,
+                (claim.first_line + offset) if claim.first_line else None,
+            ))
+    return calls, expected
 
 
 def _property_calls(
@@ -470,7 +496,7 @@ def run_examples(
 
     mod_source = _build_module_source(module, deps)
 
-    claim_calls, src_lines = _claim_calls(claims)
+    claim_calls, expected = _claim_calls(claims)
     if not claim_calls:
         return []
 
@@ -478,10 +504,7 @@ def run_examples(
     keep_path = _write_kept_source(keep_dir, '_examples.ts', harness)
     stdout, stderr, rc = _run_harness(harness, cmd, keep_path)
 
-    results = _parse_output(stdout, stderr, mod_addr, src_lines, file_path)
-    if not results and rc != 0:
-        return _assembly_error(mod_addr, stderr, file_path)
-    return results
+    return _parse_output(stdout, stderr, rc, expected, mod_addr, file_path)
 
 
 def run_tests(
@@ -510,7 +533,7 @@ def run_tests(
         )]
 
     mod_source = _build_module_source(module, deps)
-    claim_calls, src_lines = _claim_calls(claims)
+    claim_calls, expected = _claim_calls(claims)
     if not claim_calls:
         return []
 
@@ -518,10 +541,7 @@ def run_tests(
     keep_path = _write_kept_source(keep_dir, '_tests.ts', harness)
     stdout, stderr, rc = _run_harness(harness, cmd, keep_path)
 
-    results = _parse_output(stdout, stderr, mod_addr, src_lines, file_path)
-    if not results and rc != 0:
-        return _assembly_error(mod_addr, stderr, file_path)
-    return results
+    return _parse_output(stdout, stderr, rc, expected, mod_addr, file_path)
 
 
 def run_properties(
@@ -582,7 +602,5 @@ def run_properties(
     node_env = {**os.environ, 'NODE_PATH': str(root / 'node_modules')} if root else None
     stdout, stderr, rc = _run_harness(harness, cmd, keep_path, env=node_env)
 
-    results = _parse_output(stdout, stderr, mod_addr, src_lines, file_path)
-    if not results and rc != 0:
-        return _assembly_error(mod_addr, stderr, file_path)
-    return results
+    expected = list(zip(prop_addrs, prop_sigils, src_lines))
+    return _parse_output(stdout, stderr, rc, expected, mod_addr, file_path)

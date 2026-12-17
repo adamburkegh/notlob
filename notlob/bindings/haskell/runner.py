@@ -27,7 +27,9 @@ or::
 
 If the Haskell process exits before printing a result for an assertion
 (runtime exception, assertion forced an exception, etc.) the Python
-parser reports ERROR for every claim that did not receive a result.
+parser reports ERROR for every claim that did not receive a result, and
+for a run that exits non-zero after reporting them all
+(``notlob.bindings.reconcile``).
 
 A compile error (non-zero exit, no CLAIM lines in stdout) is reported
 as a single ERROR result with line ``"<compile>"``.
@@ -63,7 +65,7 @@ import textwrap
 from pathlib import Path
 from typing import Sequence
 
-from notlob.bindings import ClaimResult, ClaimToRun, Status
+from notlob.bindings import ClaimResult, ClaimToRun, Status, reconcile
 from notlob.model import Module
 from notlob.bindings.haskell.assemble import _merge_modules
 from notlob.bindings.haskell.symbols import extract_symbols
@@ -146,8 +148,14 @@ def _run_harness(
                 timeout=timeout,
             )
             return proc.stdout, proc.stderr, proc.returncode
-        except subprocess.TimeoutExpired:
-            return "", f"timeout after {timeout}s", 1
+        except subprocess.TimeoutExpired as exc:
+            # What the child reported before it was killed is still
+            # reported: the claims it finished, and the one it was in.
+            # (The partial output arrives as bytes even in text mode.)
+            partial = exc.stdout or ""
+            if isinstance(partial, bytes):
+                partial = partial.decode("utf-8", errors="replace")
+            return partial, f"timeout after {timeout}s", 1
         except FileNotFoundError as exc:
             return "", str(exc), 1
     finally:
@@ -190,6 +198,15 @@ _notlobCheck addr expr result = do
 
 _MAIN_RE = re.compile(r"^main(?=\s|:)", re.MULTILINE)
 
+# The harness writes to a pipe, which GHC buffers by block: a process
+# killed outright would lose what it had printed, the CLAIM line of the
+# claim it was in included. Per line, what the process said reaches the
+# parent.
+_SYSTEM_IO_IMPORT = "import qualified System.IO as NotlobIO"
+_LINE_BUFFERED = (
+    "  NotlobIO.hSetBuffering NotlobIO.stdout NotlobIO.LineBuffering"
+)
+
 
 def _hide_user_main(source: str) -> str:
     """Rename top-level ``main`` to ``_notlobUserMain``.
@@ -223,7 +240,7 @@ def _build_examples_harness(
         (dep_modules or []) + [module]
     )
 
-    parts: list[str] = []
+    parts: list[str] = [_SYSTEM_IO_IMPORT]
 
     if import_lines:
         parts.append("\n".join(import_lines))
@@ -233,7 +250,7 @@ def _build_examples_harness(
 
     parts.append(_CHECK_HELPER)
 
-    main_lines = ["main :: IO ()", "main = do"]
+    main_lines = ["main :: IO ()", "main = do", _LINE_BUFFERED]
     for addr, expr, _sl in assertions:
         ea = _hs_string_escape(addr)
         ee = _hs_string_escape(expr)
@@ -269,6 +286,7 @@ def _build_property_harness(
         "import Test.QuickCheck"
         " (quickCheckWithResult, stdArgs, Args(..), Result(..))"
     )
+    parts.append(_SYSTEM_IO_IMPORT)
 
     if import_lines:
         parts.append("\n".join(import_lines))
@@ -284,6 +302,7 @@ def _build_property_harness(
     main_src = "\n".join([
         "main :: IO ()",
         "main = do",
+        _LINE_BUFFERED,
         f'  putStrLn $ "CLAIM\\t{ea}\\t{_hs_string_escape(prop_name)}"',
         # chatty=False suppresses QuickCheck's own progress output so
         # it does not interleave with our PASS/FAIL protocol lines.
@@ -320,17 +339,19 @@ def _parse_output(
         FAIL
 
     A CLAIM line with no following result line indicates a crash;
-    that assertion and all subsequent unrun assertions are ERROR.
+    that assertion and all subsequent unrun assertions are ERROR, as is
+    a run that exits non-zero after reporting them all
+    (``notlob.bindings.reconcile``).
 
-    If stdout has no CLAIM lines at all and the process failed, a
-    single ERROR result is returned for the first assertion (covering
-    the compile-error case).
+    If stdout has no CLAIM lines at all, a single ERROR result is
+    returned for the first assertion (covering the compile-error case).
     """
     fp = str(file_path) if file_path else None
     results: list[ClaimResult] = []
     lines = stdout.splitlines()
     i = 0
     claim_n = 0
+    running = False
 
     while i < len(lines):
         raw = lines[i]
@@ -370,24 +391,21 @@ def _parse_output(
                         source_line=sl, file_path=fp,
                     ))
             else:
-                err_msg = stderr.strip() or "runtime error (no result)"
-                results.append(ClaimResult(
-                    address=addr, line=expr, status=Status.ERROR,
-                    error=RuntimeError(err_msg),
-                    source_line=sl, file_path=fp,
-                ))
+                running = True
         i += 1
 
-    if not results and assertions:
+    if not claim_n and assertions:
         err_msg = stderr.strip() or "compile error"
         addr, expr, sl = assertions[0]
-        results.append(ClaimResult(
+        return [ClaimResult(
             address=addr, line="<compile>", status=Status.ERROR,
             error=RuntimeError(err_msg),
             source_line=sl, file_path=fp,
-        ))
+        )]
 
-    return results
+    return reconcile(
+        results, assertions, stderr, returncode, fp, running=running,
+    )
 
 
 def _parse_property_output(
@@ -398,35 +416,41 @@ def _parse_property_output(
     sigil: str,
     source_line: int | None = None,
     file_path: Path | None = None,
-) -> ClaimResult:
-    """Parse a single-property harness output into one ClaimResult."""
+) -> list[ClaimResult]:
+    """Parse a single-property harness output into its ClaimResult, and
+    an ERROR after it when the process did not exit cleanly
+    (``notlob.bindings.reconcile``)."""
     fp = str(file_path) if file_path else None
     lines = stdout.splitlines()
-    result_line = None
-    for i, raw in enumerate(lines):
-        if raw.startswith("CLAIM\t") and i + 1 < len(lines):
-            result_line = lines[i + 1]
-            break
+    started = [i for i, raw in enumerate(lines) if raw.startswith("CLAIM\t")]
 
-    if result_line is None:
+    if not started:
         err = stderr.strip() or "compile error"
-        return ClaimResult(
+        return [ClaimResult(
             address=addr, line="<compile>",
             status=Status.ERROR, error=RuntimeError(err),
             source_line=source_line, file_path=fp,
-        )
+        )]
 
+    results: list[ClaimResult] = []
+    result_line = (lines[started[0] + 1]
+                   if started[0] + 1 < len(lines) else None)
     if result_line == "PASS":
-        return ClaimResult(
+        results.append(ClaimResult(
             address=addr, line=sigil, status=Status.PASS,
             source_line=source_line, file_path=fp,
-        )
-
-    fail_detail = result_line[5:] if result_line.startswith("FAIL\t") else result_line
-    return ClaimResult(
-        address=addr, line=sigil, status=Status.FAIL,
-        error=RuntimeError(fail_detail),
-        source_line=source_line, file_path=fp,
+        ))
+    elif result_line is not None:
+        fail_detail = (result_line[5:] if result_line.startswith("FAIL\t")
+                       else result_line)
+        results.append(ClaimResult(
+            address=addr, line=sigil, status=Status.FAIL,
+            error=RuntimeError(fail_detail),
+            source_line=source_line, file_path=fp,
+        ))
+    return reconcile(
+        results, [(addr, sigil, source_line)], stderr, returncode, fp,
+        running=result_line is None,
     )
 
 
@@ -570,13 +594,11 @@ def run_properties(
             extra_packages=["QuickCheck"],
             keep_path=keep_path,
         )
-        results.append(
+        results.extend(
             _parse_property_output(
                 stdout, stderr, rc, addr, sigil,
                 source_line=sl, file_path=file_path,
             )
         )
-
-    return results
 
     return results

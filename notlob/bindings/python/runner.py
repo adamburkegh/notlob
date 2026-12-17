@@ -55,7 +55,6 @@ import ast
 import os
 import re
 import shutil
-import signal
 import subprocess
 import tempfile
 import textwrap
@@ -63,7 +62,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from notlob.bindings import (
-    ClaimResult, ClaimToRun, Status, iter_assertions,
+    ClaimResult, ClaimToRun, Status, iter_assertions, reconcile,
 )
 from notlob.bindings.python.assemble import assemble_with_deps
 from notlob.bindings.python.harness import (
@@ -253,54 +252,6 @@ def _is_statement_not_assertion(expr: str) -> bool:
         return False
 
 
-def _why_stopped(stderr: str, returncode: int) -> str:
-    """Why a harness stopped before reporting every claim, as far as
-    the parent can tell: the child's own traceback if it left one,
-    otherwise the signal that killed it or the code it exited with.
-    The child can't be relied on to say -- it is the thing that
-    stopped."""
-    text = stderr.strip()
-    if text:
-        return text
-    if returncode < 0:
-        try:
-            name = signal.Signals(-returncode).name
-        except ValueError:
-            name = str(-returncode)
-        return f"the harness was killed by signal {name}"
-    return f"the harness exited with code {returncode}"
-
-
-def _not_run(
-    unreported: Sequence[tuple[Any, ...]],
-    results: list[ClaimResult],
-    stderr: str,
-    returncode: int,
-    file_path: str | None,
-) -> list[ClaimResult]:
-    """An ERROR for every claim the harness was given but never reported
-    on: the run stopped before reaching it. Every claim submitted gets a
-    result -- a claim that vanished from the report would be counted as
-    neither passing nor failing, and a run whose last reported claim
-    happened to pass would come out green."""
-    if not unreported:
-        return []
-    last = results[-1] if results else None
-    where = (f" at {last.address}, line {last.source_line}"
-             if last is not None else "")
-    reason = _why_stopped(stderr, returncode).splitlines()[-1]
-    return [
-        ClaimResult(
-            address=addr, line=line, status=Status.ERROR,
-            error=RuntimeError(
-                f"not run: the harness stopped{where} ({reason})"
-            ),
-            source_line=sl, file_path=file_path,
-        )
-        for addr, line, sl, *_ in unreported
-    ]
-
-
 def _parse_protocol(
     stdout: str,
     stderr: str,
@@ -317,18 +268,17 @@ def _parse_protocol(
         PASS
 
     or ``FAIL\\t<lhs_repr>\\t<rhs_repr>`` / ``ERROR\\t<type>\\t<message>``
-    in place of ``PASS``. A CLAIM line with no following result line
-    indicates a crash mid-run: that claim is an ERROR, and every
-    assertion after it, which never ran, is an ERROR too (``_not_run``),
-    so a run that stops early never reports fewer claims than it was
-    given. If stdout has no CLAIM lines at all, the module failed to
-    load -- reported as a single ``<assembly>`` error, matching the
-    previous in-process behaviour.
+    in place of ``PASS``. A run that stops early, or does not exit
+    cleanly, never reports fewer claims than it was given
+    (``notlob.bindings.reconcile``). If stdout has no CLAIM lines at
+    all, the module failed to load -- reported as a single
+    ``<assembly>`` error, matching the previous in-process behaviour.
     """
     results: list[ClaimResult] = []
     lines = stdout.splitlines()
     i = 0
     claim_n = 0
+    running = False
 
     while i < len(lines):
         raw = lines[i]
@@ -381,27 +331,21 @@ def _parse_protocol(
                         source_line=sl, file_path=file_path,
                     ))
             else:
-                results.append(ClaimResult(
-                    address=addr, line=expr, status=Status.ERROR,
-                    error=RuntimeError(_why_stopped(stderr, returncode)),
-                    source_line=sl, file_path=file_path,
-                ))
+                running = True
         i += 1
 
-    if not results and assertions:
+    if not claim_n and assertions:
         err_msg = stderr.strip() or "assembly error"
         addr, _expr, sl = assertions[0]
-        results.append(ClaimResult(
+        return [ClaimResult(
             address=addr, line="<assembly>", status=Status.ERROR,
             error=RuntimeError(err_msg),
             source_line=sl, file_path=file_path,
-        ))
-        return results
+        )]
 
-    results += _not_run(
-        assertions[claim_n:], results, stderr, returncode, file_path,
+    return reconcile(
+        results, assertions, stderr, returncode, file_path, running=running,
     )
-    return results
 
 
 def _parse_property_protocol(
@@ -423,6 +367,7 @@ def _parse_property_protocol(
     lines = stdout.splitlines()
     i = 0
     claim_n = 0
+    running = False
 
     while i < len(lines):
         raw = lines[i]
@@ -478,27 +423,22 @@ def _parse_property_protocol(
                         source_line=sl, file_path=file_path,
                     ))
             else:
-                results.append(ClaimResult(
-                    address=addr, line=sigil, status=Status.ERROR,
-                    error=RuntimeError(_why_stopped(stderr, returncode)),
-                    source_line=sl, file_path=file_path,
-                ))
+                running = True
         i += 1
 
-    if not results and properties:
+    if not claim_n and properties:
         err_msg = stderr.strip() or "assembly error"
         addr, _sigil, sl, _src = properties[0]
-        results.append(ClaimResult(
+        return [ClaimResult(
             address=addr, line="<assembly>", status=Status.ERROR,
             error=RuntimeError(err_msg),
             source_line=sl, file_path=file_path,
-        ))
-        return results
+        )]
 
-    results += _not_run(
-        properties[claim_n:], results, stderr, returncode, file_path,
+    return reconcile(
+        results, [(a, s, sl) for a, s, sl, _src in properties],
+        stderr, returncode, file_path, running=running,
     )
-    return results
 
 
 # ── Dependency loading / assembly ───────────────────────────────

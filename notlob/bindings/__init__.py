@@ -21,6 +21,7 @@ Usage::
 from __future__ import annotations
 
 import re
+import signal
 import textwrap
 from dataclasses import dataclass
 from enum import Enum, auto
@@ -111,6 +112,97 @@ class ClaimResult:
     error:   Exception | None = None
     source_line: int | None   = None
     file_path: str | None     = None
+
+
+# ── A harness that stopped ────────────────────────────────────
+#
+# A runner puts the claims it is handed in one child process and reads
+# its results back from the child's output. The child is the thing that
+# can stop part-way, so what it managed to say is not the whole story:
+# every runner sets the results it read against the claims it gave, and
+# that is done here, once.
+
+def stop_reason(stderr: str, returncode: int) -> str:
+    """How a harness ended, then what it said on stderr. The harness
+    cannot be relied on to say how: it may be killed, or exit without
+    a word."""
+    if returncode < 0:
+        try:
+            how = f"killed by signal {signal.Signals(-returncode).name}"
+        except ValueError:
+            how = f"killed by signal {-returncode}"
+    else:
+        how = f"exited with code {returncode}"
+    text = stderr.strip()
+    return f"{how}\n{text}" if text else how
+
+
+def _at_line(source_line: int | None) -> str:
+    return f", line {source_line}" if source_line is not None else ""
+
+
+def reconcile(
+    results: Sequence[ClaimResult],
+    expected: Sequence[tuple[str, str, int | None]],
+    stderr: str,
+    returncode: int,
+    file_path: str | None,
+    *,
+    running: bool = False,
+) -> list[ClaimResult]:
+    """*results*, the ones a harness reported, with an ERROR for every
+    claim it did not, and one for a run that did not end cleanly.
+
+    *expected* is the ``(address, line, source_line)`` of each claim the
+    harness was given, in order; *results* holds one result for each of
+    the first of them. *running* says the harness began a claim and
+    never gave its result: that claim is an ERROR with the reason the
+    run ended, and each one after it, which never ran, is an ERROR
+    saying so. A claim that vanished from the report would count as
+    neither passing nor failing, and a run whose last reported claim
+    passed would come out green.
+
+    A harness exits 0 whether or not claims fail, so a run that
+    reported every claim and still did not exit 0 is one more ERROR,
+    at the last claim's address, line ``<harness>``.
+    """
+    got = list(results)
+    unreported = list(expected[len(got):])
+    reason = stop_reason(stderr, returncode)
+    where = None
+    if running and unreported:
+        addr, line, sl = unreported.pop(0)
+        got.append(ClaimResult(
+            address=addr, line=line, status=Status.ERROR,
+            error=RuntimeError(reason),
+            source_line=sl, file_path=file_path,
+        ))
+        where = f"at {addr}{_at_line(sl)}"
+    elif unreported and got:
+        where = f"after {got[-1].address}{_at_line(got[-1].source_line)}"
+    elif unreported:
+        where = "before the first claim"
+
+    lines = reason.splitlines()
+    short = lines[0] if len(lines) == 1 else f"{lines[0]}: {lines[-1]}"
+    for addr, line, sl in unreported:
+        got.append(ClaimResult(
+            address=addr, line=line, status=Status.ERROR,
+            error=RuntimeError(
+                f"not run: the harness stopped {where} ({short})"),
+            source_line=sl, file_path=file_path,
+        ))
+
+    if expected and not unreported and not running and returncode != 0:
+        addr, _line, sl = expected[-1]
+        got.append(ClaimResult(
+            address=addr, line="<harness>", status=Status.ERROR,
+            error=RuntimeError(
+                "every claim was reported, but the harness did not exit "
+                f"cleanly: {reason}"),
+            source_line=sl, file_path=file_path,
+        ))
+    return got
 
 
 # ── Symbol info ───────────────────────────────────────────────

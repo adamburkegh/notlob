@@ -124,30 +124,36 @@ class TestIterAssertions:
 
 # ── Unit: _parse_output ───────────────────────────────────────
 
+def _parse(out, n=1, stderr='', rc=0):
+    """*out* parsed as the output for *n* claims."""
+    expected = [('mod', 'expr', None)] * n
+    return _parse_output(out, stderr, rc, expected, 'mod')
+
+
 class TestParseOutput:
     def test_pass(self):
         out = 'CLAIM\tmod\texpr\nPASS\n'
-        results = _parse_output(out, '', 'mod')
+        results = _parse(out)
         assert len(results) == 1
         assert results[0].status == Status.PASS
         assert results[0].line == 'expr'
 
     def test_fail_with_sides(self):
         out = 'CLAIM\tmod\ta === b\nFAIL\t"actual"\t"expected"\n'
-        results = _parse_output(out, '', 'mod')
+        results = _parse(out)
         assert results[0].status == Status.FAIL
         assert results[0].left == 'actual'
         assert results[0].right == 'expected'
 
     def test_fail_no_sides(self):
         out = 'CLAIM\tmod\texpr\nFAIL\n'
-        results = _parse_output(out, '', 'mod')
+        results = _parse(out)
         assert results[0].status == Status.FAIL
         assert results[0].left is None
 
     def test_error(self):
         out = 'CLAIM\tmod\texpr\nERROR\tsome error\n'
-        results = _parse_output(out, '', 'mod')
+        results = _parse(out)
         assert results[0].status == Status.ERROR
         assert 'some error' in str(results[0].error)
 
@@ -156,10 +162,38 @@ class TestParseOutput:
             'CLAIM\tmod\tx === 1\nPASS\n'
             'CLAIM\tmod\ty === 2\nFAIL\t1\t2\n'
         )
-        results = _parse_output(out, '', 'mod')
+        results = _parse(out, n=2)
         assert len(results) == 2
         assert results[0].status == Status.PASS
         assert results[1].status == Status.FAIL
+
+    def test_a_claim_with_no_result_is_an_error(self):
+        out = 'CLAIM\tmod\tx === 1\nPASS\nCLAIM\tmod\ty === 2\n'
+        results = _parse(out, n=3, stderr='gone', rc=1)
+        assert [r.status for r in results] == [
+            Status.PASS, Status.ERROR, Status.ERROR]
+        assert 'gone' in str(results[1].error)
+
+    def test_claims_after_a_clean_cut_are_errors(self):
+        out = 'CLAIM\tmod\tx === 1\nPASS\n'
+        results = _parse(out, n=2, rc=-9)
+        assert [r.status for r in results] == [Status.PASS, Status.ERROR]
+        assert 'not run' in str(results[1].error)
+
+    def test_nonzero_exit_after_every_claim_is_an_error(self):
+        out = 'CLAIM\tmod\tx === 1\nPASS\n'
+        results = _parse(out, stderr='rejected', rc=1)
+        assert [r.status for r in results] == [Status.PASS, Status.ERROR]
+        assert 'rejected' in str(results[1].error)
+
+    def test_nothing_printed_is_one_assembly_error(self):
+        results = _parse('', n=3, stderr='SyntaxError', rc=1)
+        assert [r.line for r in results] == ['<assembly>']
+
+    def test_nothing_printed_and_a_clean_exit_is_an_error_too(self):
+        results = _parse('', n=3)
+        assert [r.line for r in results] == ['<assembly>']
+        assert 'no output' in str(results[0].error)
 
 
 # ── Integration: run_examples ─────────────────────────────────

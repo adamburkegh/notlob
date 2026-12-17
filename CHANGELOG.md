@@ -18,6 +18,12 @@ follows [Keep a Changelog](https://keepachangelog.com/).
   gone: a `bullet_line` is a `BULLET_MARK` followed by a `prose_line`, or
   a `BLANK` for a bare `*`. `BulletBlock.items` now holds each bullet's
   spans, as `ProseBlock.spans` does, rather than a string.
+- Information about non-success in external process execution during a  
+  claim execution could be lost and the claim silently dropped in the report.
+  Example causes are process crashes and `sys.exit()`. These are now reported
+  as errors.
+- TypeScript: a `~property` block can be async, with `await` or `return`. A
+  failing async property used to be reported as passing.
 
 ## [0.6.0] - 2026-11-06
 
