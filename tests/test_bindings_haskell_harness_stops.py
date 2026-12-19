@@ -14,7 +14,7 @@ import pytest
 
 from kitcalls import collecting
 from notlob import from_tree, parse
-from notlob.bindings import Status
+from notlob.bindings import Status, Submitted
 from notlob.bindings.haskell import runner
 
 run_tests = collecting(runner.run_tests, "TEST", "TEST_LINES")
@@ -27,9 +27,9 @@ needs_runner = pytest.mark.skipif(
 PASS, FAIL, ERROR = Status.PASS, Status.FAIL, Status.ERROR
 
 ASSERTIONS = [
-    ("t#Tests#test#1", "1 == 1", 5),
-    ("t#Tests#test#1", "2 == 2", 6),
-    ("t#Tests#test#1", "3 == 3", 7),
+    Submitted("t#Tests#test#1", "1 == 1", 5),
+    Submitted("t#Tests#test#1", "2 == 2", 6),
+    Submitted("t#Tests#test#1", "3 == 3", 7),
 ]
 
 
@@ -40,7 +40,7 @@ def statuses(results):
 def said(n: int) -> str:
     """The output of a harness that passed the first *n* assertions."""
     return "".join(
-        f"CLAIM\t{a}\t{e}\nPASS\n" for a, e, _ in ASSERTIONS[:n])
+        f"CLAIM\t{c.address}\t{c.line}\nPASS\n" for c in ASSERTIONS[:n])
 
 
 @needs_runner

@@ -62,11 +62,12 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from notlob.bindings import (
-    ClaimResult, ClaimToRun, Status, iter_assertions, reconcile,
+    ClaimResult, ClaimToRun, Status, Submitted, iter_assertions, reconcile,
 )
 from notlob.bindings.python.assemble import assemble_with_deps
 from notlob.bindings.python.harness import (
-    build_examples_harness, build_properties_harness, build_tests_harness,
+    PropertyBlock, build_examples_harness, build_properties_harness,
+    build_tests_harness,
 )
 from notlob.model import Module
 
@@ -255,7 +256,7 @@ def _is_statement_not_assertion(expr: str) -> bool:
 def _parse_protocol(
     stdout: str,
     stderr: str,
-    assertions: list[tuple[str, str, int | None]],
+    assertions: list[Submitted],
     file_path: str | None,
     returncode: int = 0,
 ) -> list[ClaimResult]:
@@ -288,7 +289,7 @@ def _parse_protocol(
             expr = (
                 _deliteral(parts[3]) if len(parts) > 3 else "<assertion>"
             )
-            sl = (assertions[claim_n][2]
+            sl = (assertions[claim_n].source_line
                   if claim_n < len(assertions) else None)
             claim_n += 1
             i += 1
@@ -336,11 +337,11 @@ def _parse_protocol(
 
     if not claim_n and assertions:
         err_msg = stderr.strip() or "assembly error"
-        addr, _expr, sl = assertions[0]
+        first = assertions[0]
         return [ClaimResult(
-            address=addr, line="<assembly>", status=Status.ERROR,
+            address=first.address, line="<assembly>", status=Status.ERROR,
             error=RuntimeError(err_msg),
-            source_line=sl, file_path=file_path,
+            source_line=first.source_line, file_path=file_path,
         )]
 
     return reconcile(
@@ -351,7 +352,7 @@ def _parse_protocol(
 def _parse_property_protocol(
     stdout: str,
     stderr: str,
-    properties: list[tuple[str, str, int | None, str]],
+    properties: list[PropertyBlock],
     file_path: str | None,
     returncode: int = 0,
 ) -> list[ClaimResult]:
@@ -375,7 +376,7 @@ def _parse_property_protocol(
             parts = raw.split("\t", 3)
             addr = parts[1] if len(parts) > 1 else "?"
             sigil = parts[3] if len(parts) > 3 else "~property"
-            sl = (properties[claim_n][2]
+            sl = (properties[claim_n].source_line
                   if claim_n < len(properties) else None)
             claim_n += 1
             i += 1
@@ -428,15 +429,16 @@ def _parse_property_protocol(
 
     if not claim_n and properties:
         err_msg = stderr.strip() or "assembly error"
-        addr, _sigil, sl, _src = properties[0]
+        first = properties[0]
         return [ClaimResult(
-            address=addr, line="<assembly>", status=Status.ERROR,
+            address=first.address, line="<assembly>", status=Status.ERROR,
             error=RuntimeError(err_msg),
-            source_line=sl, file_path=file_path,
+            source_line=first.source_line, file_path=file_path,
         )]
 
     return reconcile(
-        results, [(a, s, sl) for a, s, sl, _src in properties],
+        results,
+        [Submitted(p.address, p.sigil, p.source_line) for p in properties],
         stderr, returncode, file_path, running=running,
     )
 
@@ -464,28 +466,28 @@ def _module_source(
 
 def _assertions(
     claims: Sequence[ClaimToRun],
-) -> list[tuple[str, str, int | None]]:
-    """Return ``(addr, expr, source_line)`` for every assertion in the
-    ``~example`` claims and tests of *claims*. A claim is split into its
-    assertions by this language's own rules (``_iter_assertions``)."""
-    assertions: list[tuple[str, str, int | None]] = []
+) -> list[Submitted]:
+    """Return every assertion in the ``~example`` claims and tests of
+    *claims*. A claim is split into its assertions by this language's own
+    rules (``_iter_assertions``)."""
+    assertions: list[Submitted] = []
     for claim in claims:
         for assertion, offset in _iter_assertions(claim.lines):
             sl = (claim.first_line + offset) if claim.first_line else None
-            assertions.append((claim.address, assertion, sl))
+            assertions.append(Submitted(claim.address, assertion, sl))
     return assertions
 
 
 def _properties(
     claims: Sequence[ClaimToRun],
-) -> list[tuple[str, str, int | None, str]]:
-    """Return ``(addr, sigil, source_line, prop_block_source)`` for every
-    ``~property`` in *claims*."""
+) -> list[PropertyBlock]:
+    """Return every ``~property`` in *claims*."""
     return [
-        (claim.address,
-         "~property" + (f" {claim.name}" if claim.name else ""),
-         claim.sigil_line,
-         textwrap.dedent("\n".join(claim.lines)))
+        PropertyBlock(
+            claim.address,
+            "~property" + (f" {claim.name}" if claim.name else ""),
+            claim.sigil_line,
+            textwrap.dedent("\n".join(claim.lines)))
         for claim in claims
     ]
 

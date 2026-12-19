@@ -70,7 +70,9 @@ import textwrap
 from pathlib import Path
 from typing import Any, Generator, Sequence
 
-from notlob.bindings import ClaimResult, ClaimToRun, Status, reconcile
+from notlob.bindings import (
+    ClaimResult, ClaimToRun, Status, Submitted, reconcile,
+)
 from notlob.graph import module_address
 from notlob.model import Module
 from notlob.bindings.typescript.assemble import assemble
@@ -328,17 +330,16 @@ def _parse_output(
     stdout:        str,
     stderr:        str,
     returncode:    int,
-    expected:      Sequence[tuple[str, str, int | None]],
+    expected:      Sequence[Submitted],
     fallback_addr: str,
     file_path:     Path | None = None,
 ) -> list[ClaimResult]:
     """Parse the CLAIM/PASS/FAIL/ERROR protocol from *stdout*.
 
-    *expected* is the ``(address, line, source_line)`` of each claim the
-    harness was given. A run that stops early, or does not exit cleanly,
-    never reports fewer claims than it was given
-    (``notlob.bindings.reconcile``); one that printed no CLAIM line at
-    all is a single ``<assembly>`` error.
+    *expected* is each claim the harness was given. A run that stops
+    early, or does not exit cleanly, never reports fewer claims than it
+    was given (``notlob.bindings.reconcile``); one that printed no CLAIM
+    line at all is a single ``<assembly>`` error.
     """
     fp = str(file_path) if file_path else None
     results: list[ClaimResult] = []
@@ -352,7 +353,8 @@ def _parse_output(
             parts = line.split('\t', 2)
             addr  = parts[1] if len(parts) > 1 else fallback_addr
             expr  = parts[2] if len(parts) > 2 else ''
-            sl = expected[claim_n][2] if claim_n < len(expected) else None
+            sl = (expected[claim_n].source_line
+                  if claim_n < len(expected) else None)
             claim_n += 1
             i += 1
             if i < len(lines):
@@ -425,17 +427,17 @@ def _assembly_error(
 
 def _claim_calls(
     claims: Sequence[ClaimToRun],
-) -> tuple[list[str], list[tuple[str, str, int | None]]]:
+) -> tuple[list[str], list[Submitted]]:
     """The ``__runClaim(...)`` call for every assertion of the
-    ``~example`` claims and tests in *claims*, and each one's
-    ``(address, assertion, line)``. A claim is split into its assertions
-    by this language's own rule (``_iter_assertions``)."""
+    ``~example`` claims and tests in *claims*, and each assertion. A
+    claim is split into its assertions by this language's own rule
+    (``_iter_assertions``)."""
     calls: list[str] = []
-    expected: list[tuple[str, str, int | None]] = []
+    expected: list[Submitted] = []
     for claim in claims:
         for expr, offset in _iter_assertions(claim.lines):
             calls.append(_claim_call(claim.address, expr))
-            expected.append((
+            expected.append(Submitted(
                 claim.address, expr,
                 (claim.first_line + offset) if claim.first_line else None,
             ))
@@ -602,5 +604,6 @@ def run_properties(
     node_env = {**os.environ, 'NODE_PATH': str(root / 'node_modules')} if root else None
     stdout, stderr, rc = _run_harness(harness, cmd, keep_path, env=node_env)
 
-    expected = list(zip(prop_addrs, prop_sigils, src_lines))
+    expected = [Submitted(a, s, sl) for a, s, sl
+                in zip(prop_addrs, prop_sigils, src_lines)]
     return _parse_output(stdout, stderr, rc, expected, mod_addr, file_path)

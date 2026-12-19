@@ -65,7 +65,9 @@ import textwrap
 from pathlib import Path
 from typing import Sequence
 
-from notlob.bindings import ClaimResult, ClaimToRun, Status, reconcile
+from notlob.bindings import (
+    ClaimResult, ClaimToRun, Status, Submitted, reconcile,
+)
 from notlob.model import Module
 from notlob.bindings.haskell.assemble import _merge_modules
 from notlob.bindings.haskell.symbols import extract_symbols
@@ -220,12 +222,12 @@ def _hide_user_main(source: str) -> str:
 
 def _build_examples_harness(
     module: Module,
-    assertions: list[tuple[str, str, int | None]],
+    assertions: list[Submitted],
     dep_modules: list[Module] | None = None,
 ) -> str:
     """Build a runghc harness for a list of Boolean assertions.
 
-    *assertions* is an ordered list of ``(address, expression, source_line)`` triples.
+    *assertions* is the ordered list of assertions to check.
     The harness calls ``_notlobCheck`` for each assertion in order and
     prints CLAIM / PASS / FAIL lines.
 
@@ -251,11 +253,11 @@ def _build_examples_harness(
     parts.append(_CHECK_HELPER)
 
     main_lines = ["main :: IO ()", "main = do", _LINE_BUFFERED]
-    for addr, expr, _sl in assertions:
-        ea = _hs_string_escape(addr)
-        ee = _hs_string_escape(expr)
+    for assertion in assertions:
+        ea = _hs_string_escape(assertion.address)
+        ee = _hs_string_escape(assertion.line)
         main_lines.append(
-            f'  _notlobCheck "{ea}" "{ee}" ({expr})'
+            f'  _notlobCheck "{ea}" "{ee}" ({assertion.line})'
         )
     parts.append("\n".join(main_lines))
 
@@ -323,7 +325,7 @@ def _parse_output(
     stdout: str,
     stderr: str,
     returncode: int,
-    assertions: list[tuple[str, str, int | None]],
+    assertions: list[Submitted],
     file_path: Path | None = None,
 ) -> list[ClaimResult]:
     """Parse harness stdout into ClaimResult objects.
@@ -359,7 +361,7 @@ def _parse_output(
             parts = raw.split("\t", 2)
             addr = parts[1] if len(parts) > 1 else "?"
             expr = parts[2] if len(parts) > 2 else "<assertion>"
-            sl = (assertions[claim_n][2]
+            sl = (assertions[claim_n].source_line
                   if claim_n < len(assertions) else None)
             claim_n += 1
             i += 1
@@ -396,11 +398,11 @@ def _parse_output(
 
     if not claim_n and assertions:
         err_msg = stderr.strip() or "compile error"
-        addr, expr, sl = assertions[0]
+        first = assertions[0]
         return [ClaimResult(
-            address=addr, line="<compile>", status=Status.ERROR,
+            address=first.address, line="<compile>", status=Status.ERROR,
             error=RuntimeError(err_msg),
-            source_line=sl, file_path=fp,
+            source_line=first.source_line, file_path=fp,
         )]
 
     return reconcile(
@@ -449,8 +451,8 @@ def _parse_property_output(
             source_line=source_line, file_path=fp,
         ))
     return reconcile(
-        results, [(addr, sigil, source_line)], stderr, returncode, fp,
-        running=result_line is None,
+        results, [Submitted(addr, sigil, source_line)], stderr, returncode,
+        fp, running=result_line is None,
     )
 
 
@@ -458,18 +460,18 @@ def _parse_property_output(
 
 def _assertions(
     claims: Sequence[ClaimToRun],
-) -> list[tuple[str, str, int | None]]:
-    """Return (address, expression, source_line) for every assertion of
-    the ``~example`` claims and tests in *claims*.
+) -> list[Submitted]:
+    """Return every assertion of the ``~example`` claims and tests in
+    *claims*.
 
     A claim is split into its assertions by this language's own rule
     (``_iter_assertions``), one for each non-blank line.
     """
-    assertions: list[tuple[str, str, int | None]] = []
+    assertions: list[Submitted] = []
     for claim in claims:
         for expr, offset in _iter_assertions(claim.lines):
             sl = (claim.first_line + offset) if claim.first_line else None
-            assertions.append((claim.address, expr, sl))
+            assertions.append(Submitted(claim.address, expr, sl))
     return assertions
 
 

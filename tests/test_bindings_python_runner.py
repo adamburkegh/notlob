@@ -10,6 +10,7 @@ from kitcalls import collecting
 from notlob import (
     NodeKind, parse, parse_file, from_tree, positional_address,
 )
+from notlob.bindings import Submitted
 from notlob.bindings.python.harness import build_examples_harness
 from notlob.bindings.python.runner import (
     ClaimResult, Status, run_examples as _run_examples,
@@ -433,7 +434,7 @@ class TestBuildExamplesHarness:
 
     def test_single_example(self):
         result = build_examples_harness(
-            "def f(): return 1", [("t#example#1", "f() == 1", 1)],
+            "def f(): return 1", [Submitted("t#example#1", "f() == 1", 1)],
         )
         assert "_notlob_check('t#example#1', 1, 'f() == 1')" in result
 
@@ -441,8 +442,8 @@ class TestBuildExamplesHarness:
         result = build_examples_harness(
             "def f(): return 1",
             [
-                ("t#example#1", "f() == 1", 1),
-                ("t#example#2", "f() == 1", 2),
+                Submitted("t#example#1", "f() == 1", 1),
+                Submitted("t#example#2", "f() == 1", 2),
             ],
         )
         assert "_notlob_check('t#example#1', 1, 'f() == 1')" in result
@@ -450,7 +451,7 @@ class TestBuildExamplesHarness:
 
     def test_harness_is_syntactically_valid(self):
         result = build_examples_harness(
-            "def f(): return 1", [("t#example#1", "f() == 1", 1)],
+            "def f(): return 1", [Submitted("t#example#1", "f() == 1", 1)],
         )
         compile(result, "_examples.py", "exec")  # must not raise
 

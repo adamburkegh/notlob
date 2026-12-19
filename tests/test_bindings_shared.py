@@ -1,8 +1,8 @@
 """Tests for shared binding utilities in notlob.bindings."""
 
 from notlob.bindings import (
-    ClaimResult, Status, assemble_section, collect_blocks, iter_assertions,
-    parse_source_map, reconcile, stop_reason,
+    ClaimResult, Status, Submitted, assemble_section, collect_blocks,
+    iter_assertions, parse_source_map, reconcile, stop_reason,
 )
 from notlob.model import CodeBlock, Claim, ProseBlock
 
@@ -118,17 +118,18 @@ class TestParseSourceMap:
 # ── reconcile ────────────────────────────────────────────────
 
 EXPECTED = [
-    ("t#Tests#test#1", "1 == 1", 5),
-    ("t#Tests#test#2", "2 == 2", 6),
-    ("t#Tests#test#3", "3 == 3", 7),
-    ("t#Tests#test#4", "4 == 4", 8),
+    Submitted("t#Tests#test#1", "1 == 1", 5),
+    Submitted("t#Tests#test#2", "2 == 2", 6),
+    Submitted("t#Tests#test#3", "3 == 3", 7),
+    Submitted("t#Tests#test#4", "4 == 4", 8),
 ]
 
 
 def passed(n: int) -> list[ClaimResult]:
     """The results of the first *n* of EXPECTED, all passing."""
-    return [ClaimResult(a, e, Status.PASS, source_line=sl)
-            for a, e, sl in EXPECTED[:n]]
+    return [ClaimResult(c.address, c.line, Status.PASS,
+                        source_line=c.source_line)
+            for c in EXPECTED[:n]]
 
 
 def statuses(results):
@@ -166,8 +167,10 @@ class TestReconcile:
     def test_a_clean_cut_gives_each_unreported_claim_an_error(self):
         got = reconcile(passed(2), EXPECTED, "", -9, None)
         assert statuses(got) == [Status.PASS] * 2 + [Status.ERROR] * 2
-        for r, (addr, expr, sl) in zip(got[2:], EXPECTED[2:]):
-            assert (r.address, r.line, r.source_line) == (addr, expr, sl)
+        for r, claim in zip(got[2:], EXPECTED[2:]):
+            assert r.address == claim.address
+            assert r.line == claim.line
+            assert r.source_line == claim.source_line
             assert str(r.error).startswith(
                 "not run: the harness stopped after t#Tests#test#2, "
                 "line 6")
@@ -216,8 +219,9 @@ class TestReconcile:
         assert statuses(got) == [Status.PASS] * 3 + [Status.ERROR]
 
     def test_a_missing_source_line_is_left_out_of_the_message(self):
-        expected = [(a, e, None) for a, e, _ in EXPECTED]
-        results = [ClaimResult(*expected[0][:2], Status.PASS)]
+        expected = [Submitted(c.address, c.line, None) for c in EXPECTED]
+        results = [ClaimResult(expected[0].address, expected[0].line,
+                               Status.PASS)]
         got = reconcile(results, expected, "", -9, None)
         assert "line" not in str(got[1].error)
 

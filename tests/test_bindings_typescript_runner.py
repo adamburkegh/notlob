@@ -13,7 +13,7 @@ import pytest
 
 from kitcalls import collecting
 from notlob import from_tree, parse
-from notlob.bindings import Status
+from notlob.bindings import Status, Submitted
 from notlob.bindings.typescript import runner
 from notlob.bindings.typescript.runner import (
     _claim_call,
@@ -126,7 +126,7 @@ class TestIterAssertions:
 
 def _parse(out, n=1, stderr='', rc=0):
     """*out* parsed as the output for *n* claims."""
-    expected = [('mod', 'expr', None)] * n
+    expected = [Submitted('mod', 'expr', None)] * n
     return _parse_output(out, stderr, rc, expected, 'mod')
 
 

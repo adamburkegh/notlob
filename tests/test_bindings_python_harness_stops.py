@@ -14,6 +14,7 @@ import pytest
 
 from kitcalls import collecting
 from notlob import from_tree, parse
+from notlob.bindings import Submitted
 from notlob.bindings.python import runner
 from notlob.bindings.python.runner import (
     Status, run_properties as _run_properties, run_tests as _run_tests,
@@ -146,16 +147,16 @@ class TestReconciliation:
     complete records, then nothing."""
 
     ASSERTIONS = [
-        ("t#Tests#test#1", "1 == 1", 5),
-        ("t#Tests#test#1", "2 == 2", 6),
-        ("t#Tests#test#1", "3 == 3", 7),
-        ("t#Tests#test#1", "4 == 4", 8),
+        Submitted("t#Tests#test#1", "1 == 1", 5),
+        Submitted("t#Tests#test#1", "2 == 2", 6),
+        Submitted("t#Tests#test#1", "3 == 3", 7),
+        Submitted("t#Tests#test#1", "4 == 4", 8),
     ]
 
     def cut_after(self, n: int) -> str:
         return "".join(
-            f"CLAIM\t{a}\t{sl}\t{expr!r}\nPASS\n"
-            for a, expr, sl in self.ASSERTIONS[:n]
+            f"CLAIM\t{c.address}\t{c.source_line}\t{c.line!r}\nPASS\n"
+            for c in self.ASSERTIONS[:n]
         )
 
     def test_a_clean_cut_between_claims_is_not_green(self):

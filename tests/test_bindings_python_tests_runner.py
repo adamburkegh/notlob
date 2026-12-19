@@ -8,6 +8,7 @@ from pathlib import Path
 
 from kitcalls import collecting
 from notlob import parse, parse_file, from_tree
+from notlob.bindings import Submitted
 from notlob.bindings.python.harness import build_tests_harness
 from notlob.bindings.python.runner import (
     ClaimResult, Status, run_tests as _run_tests,
@@ -218,27 +219,27 @@ class TestKeepDirTests:
 class TestBuildTestsHarness:
     def test_bare_assertion(self):
         result = build_tests_harness(
-            "x = 1", [("t#Tests", "x == 1", 1)],
+            "x = 1", [Submitted("t#Tests", "x == 1", 1)],
         )
         assert "_notlob_check('t#Tests', 1, 'x == 1')" in result
 
     def test_grouped_assertion(self):
         result = build_tests_harness(
-            "x = 1", [("t#Tests#grp", "x == 1", 1)],
+            "x = 1", [Submitted("t#Tests#grp", "x == 1", 1)],
         )
         assert "_notlob_check('t#Tests#grp', 1, 'x == 1')" in result
 
     def test_pytest_import_present(self):
-        result = build_tests_harness("x = 1", [("t#Tests", "x == 1", 1)])
+        result = build_tests_harness("x = 1", [Submitted("t#Tests", "x == 1", 1)])
         assert "import pytest" in result
 
     def test_no_fallback_path_by_default(self):
-        result = build_tests_harness("x = 1", [("t#Tests", "x == 1", 1)])
+        result = build_tests_harness("x = 1", [Submitted("t#Tests", "x == 1", 1)])
         assert "sys.path.append" not in result
 
     def test_fallback_path_appended_when_given(self):
         result = build_tests_harness(
-            "x = 1", [("t#Tests", "x == 1", 1)],
+            "x = 1", [Submitted("t#Tests", "x == 1", 1)],
             notlob_site_packages="/fake/site-packages",
         )
         assert "_notlob_sys.path.append('/fake/site-packages')" in result
@@ -247,7 +248,7 @@ class TestBuildTestsHarness:
         # Must be set up before `import pytest` runs, or the fallback
         # is useless.
         result = build_tests_harness(
-            "x = 1", [("t#Tests", "x == 1", 1)],
+            "x = 1", [Submitted("t#Tests", "x == 1", 1)],
             notlob_site_packages="/fake/site-packages",
         )
         fallback_pos = result.index("sys.path.append")
@@ -257,11 +258,12 @@ class TestBuildTestsHarness:
     def test_bare_before_group(self):
         result = build_tests_harness(
             "x = 1\ny = 2",
-            [("t#Tests", "x == 1", 1), ("t#Tests#grp", "y == 2", 2)],
+            [Submitted("t#Tests", "x == 1", 1),
+             Submitted("t#Tests#grp", "y == 2", 2)],
         )
         assert "_notlob_check('t#Tests', 1, 'x == 1')" in result
         assert "_notlob_check('t#Tests#grp', 2, 'y == 2')" in result
 
     def test_harness_is_syntactically_valid(self):
-        result = build_tests_harness("x = 1", [("t#Tests", "x == 1", 1)])
+        result = build_tests_harness("x = 1", [Submitted("t#Tests", "x == 1", 1)])
         compile(result, "_tests.py", "exec")  # must not raise

@@ -25,7 +25,7 @@ import signal
 import textwrap
 from dataclasses import dataclass
 from enum import Enum, auto
-from typing import Any, Callable, Generator, Sequence
+from typing import Any, Callable, Generator, NamedTuple, Sequence
 
 from ..model import CodeBlock, ImportLine, Module
 
@@ -78,6 +78,20 @@ class Status(Enum):
     FAIL  = auto()
     ERROR = auto()
     SKIP  = auto()   # claim type not supported by this binding
+
+
+class Submitted(NamedTuple):
+    """One assertion, or one property, a runner gave its harness to run:
+    what the harness is held to report on.
+
+    address      where its result is reported
+    line         what is reported for it: the assertion, or a property's
+                 sigil
+    source_line  the line of the file it is on, or ``None`` when unknown
+    """
+    address:     str
+    line:        str
+    source_line: int | None
 
 
 class LintToolUnavailable(Exception):
@@ -143,7 +157,7 @@ def _at_line(source_line: int | None) -> str:
 
 def reconcile(
     results: Sequence[ClaimResult],
-    expected: Sequence[tuple[str, str, int | None]],
+    expected: Sequence[Submitted],
     stderr: str,
     returncode: int,
     file_path: str | None,
@@ -153,14 +167,13 @@ def reconcile(
     """*results*, the ones a harness reported, with an ERROR for every
     claim it did not, and one for a run that did not end cleanly.
 
-    *expected* is the ``(address, line, source_line)`` of each claim the
-    harness was given, in order; *results* holds one result for each of
-    the first of them. *running* says the harness began a claim and
-    never gave its result: that claim is an ERROR with the reason the
-    run ended, and each one after it, which never ran, is an ERROR
-    saying so. A claim that vanished from the report would count as
-    neither passing nor failing, and a run whose last reported claim
-    passed would come out green.
+    *expected* is each claim the harness was given, in order; *results*
+    holds one result for each of the first of them. *running* says the
+    harness began a claim and never gave its result: that claim is an
+    ERROR with the reason the run ended, and each one after it, which
+    never ran, is an ERROR saying so. A claim that vanished from the
+    report would count as neither passing nor failing, and a run whose
+    last reported claim passed would come out green.
 
     A harness exits 0 whether or not claims fail, so a run that
     reported every claim and still did not exit 0 is one more ERROR,
@@ -171,13 +184,13 @@ def reconcile(
     reason = stop_reason(stderr, returncode)
     where = None
     if running and unreported:
-        addr, line, sl = unreported.pop(0)
+        claim = unreported.pop(0)
         got.append(ClaimResult(
-            address=addr, line=line, status=Status.ERROR,
+            address=claim.address, line=claim.line, status=Status.ERROR,
             error=RuntimeError(reason),
-            source_line=sl, file_path=file_path,
+            source_line=claim.source_line, file_path=file_path,
         ))
-        where = f"at {addr}{_at_line(sl)}"
+        where = f"at {claim.address}{_at_line(claim.source_line)}"
     elif unreported and got:
         where = f"after {got[-1].address}{_at_line(got[-1].source_line)}"
     elif unreported:
@@ -185,22 +198,22 @@ def reconcile(
 
     lines = reason.splitlines()
     short = lines[0] if len(lines) == 1 else f"{lines[0]}: {lines[-1]}"
-    for addr, line, sl in unreported:
+    for claim in unreported:
         got.append(ClaimResult(
-            address=addr, line=line, status=Status.ERROR,
+            address=claim.address, line=claim.line, status=Status.ERROR,
             error=RuntimeError(
                 f"not run: the harness stopped {where} ({short})"),
-            source_line=sl, file_path=file_path,
+            source_line=claim.source_line, file_path=file_path,
         ))
 
     if expected and not unreported and not running and returncode != 0:
-        addr, _line, sl = expected[-1]
+        last = expected[-1]
         got.append(ClaimResult(
-            address=addr, line="<harness>", status=Status.ERROR,
+            address=last.address, line="<harness>", status=Status.ERROR,
             error=RuntimeError(
                 "every claim was reported, but the harness did not exit "
                 f"cleanly: {reason}"),
-            source_line=sl, file_path=file_path,
+            source_line=last.source_line, file_path=file_path,
         ))
     return got
 

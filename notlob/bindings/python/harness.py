@@ -53,6 +53,21 @@ detects this by an empty/CLAIM-less stdout and reports it as the
 
 from __future__ import annotations
 
+from typing import NamedTuple
+
+from notlob.bindings import Submitted
+
+
+class PropertyBlock(NamedTuple):
+    """A ``~property`` for the harness to run: what is reported for it
+    (its ``address``, its ``sigil``, the ``source_line`` of the sigil),
+    and the ``source`` of its block."""
+    address:     str
+    sigil:       str
+    source_line: int | None
+    source:      str
+
+
 # ── Shared preamble: emitted into every harness ─────────────────
 #
 # Names are deliberately `_notlob_`-prefixed so they don't collide with
@@ -111,12 +126,12 @@ def _notlob_check(_notlob_addr, _notlob_sl, _notlob_expr, _notlob_ns=None):
 '''
 
 
-def _check_calls(assertions: list[tuple[str, str, int | None]]) -> str:
+def _check_calls(assertions: list[Submitted]) -> str:
     """Return the literal ``_notlob_check(...)`` call sequence for
-    *assertions* (a list of ``(addr, expr, source_line)`` triples)."""
+    *assertions*."""
     return "\n".join(
-        f"_notlob_check({addr!r}, {sl!r}, {expr!r})"
-        for addr, expr, sl in assertions
+        f"_notlob_check({a.address!r}, {a.source_line!r}, {a.line!r})"
+        for a in assertions
     )
 
 
@@ -138,7 +153,7 @@ def _fallback_path_snippet(site_packages: str) -> str:
 
 def build_examples_harness(
     module_source: str,
-    assertions: list[tuple[str, str, int | None]],
+    assertions: list[Submitted],
     notlob_site_packages: str | None = None,
 ) -> str:
     """Return a standalone script: module code, then one CLAIM per
@@ -170,7 +185,7 @@ def build_examples_harness(
 
 def build_tests_harness(
     module_source: str,
-    assertions: list[tuple[str, str, int | None]],
+    assertions: list[Submitted],
     notlob_site_packages: str | None = None,
 ) -> str:
     """Return a standalone script for ``#Tests`` assertions.
@@ -255,15 +270,15 @@ _HYPOTHESIS_IMPORT = (
 
 def build_properties_harness(
     module_source: str,
-    properties: list[tuple[str, str, int | None, str]],
+    properties: list[PropertyBlock],
     notlob_site_packages: str | None = None,
 ) -> str:
     """Return a standalone script for ``~property`` claims.
 
-    *properties* is a list of ``(addr, sigil, source_line,
-    prop_block_source)`` tuples -- *sigil* fills the CLAIM protocol's
-    *expr* field, matching the Haskell runner's own convention of using
-    the sigil text as a property claim's "expression". Each property
+    *properties* are the ``~property`` claims to run -- a property's
+    *sigil* fills the CLAIM protocol's *expr* field, matching the Haskell
+    runner's own convention of using the sigil text as a property claim's
+    "expression". Each property
     block execs into its own fresh copy of the post-module,
     post-hypothesis-injection namespace -- isolating the ephemeral
     witness function from the module's permanent state and from any
@@ -284,13 +299,14 @@ def build_properties_harness(
         parts.append(_fallback_path_snippet(notlob_site_packages))
     parts += [module_source, _HYPOTHESIS_IMPORT, baseline_capture]
 
-    for addr, sigil, sl, prop_source in properties:
-        sl_text = "" if sl is None else str(sl)
+    for prop in properties:
+        addr, sigil = prop.address, prop.sigil
+        sl_text = "" if prop.source_line is None else str(prop.source_line)
         block = (
             f'print("CLAIM\\t" + {addr!r} + "\\t" + {sl_text!r} + "\\t" + {sigil!r})\n'
             f"_notlob_claim_ns = dict(globals())\n"
             f"try:\n"
-            f"    exec({prop_source!r}, _notlob_claim_ns)\n"
+            f"    exec({prop.source!r}, _notlob_claim_ns)\n"
             f"except Exception as _notlob_exc:\n"
             f'    print("ERROR\\t" + type(_notlob_exc).__name__'
             f' + "\\t" + repr(str(_notlob_exc)))\n'
