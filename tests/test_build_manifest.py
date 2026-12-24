@@ -210,6 +210,25 @@ class TestACollision:
         assert not (project / "out" / "shapes.py").exists()
 
 
+class TestAModuleThatFailsToBuild:
+    """The hook may deploy, so it is not run on a partial build."""
+
+    def test_the_hook_is_not_run(self, project, monkeypatch, capsys):
+        import notlob.commands as commands
+        real = commands._build_one
+
+        def lib_fails(path, *args, **kwargs):
+            if path.name == "lib.lob":
+                return commands.Built(None, False, True)
+            return real(path, *args, **kwargs)
+
+        monkeypatch.setattr(commands, "_build_one", lib_fails)
+        rc = cmd_build(None, output_dir=project / "out", skip_tests=True)
+        assert rc == 1
+        assert not (project / "manifest_copy.json").exists()
+        assert "failed to build lib.lob" in capsys.readouterr().err
+
+
 class TestSchema:
     def test_schema_is_valid_json_schema(self):
         schema = json.loads(SCHEMA.read_text(encoding="utf-8"))

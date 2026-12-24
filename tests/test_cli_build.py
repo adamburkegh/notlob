@@ -8,8 +8,10 @@ every module.
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -528,3 +530,90 @@ class TestCmdBuildProjectMode:
         monkeypatch.chdir(root)
         assert cmd_build(output_dir=tmp_path / "dist") == 1
         assert "on-load" in capsys.readouterr().err
+
+
+class TestAFailedBuildSaysSoLast:
+    """A build stops at the first module whose claims fail, and ends on
+    its verdict, naming the module, also when its output is piped
+    (stdout buffered, stderr not) as an agent's shell or a deploy script
+    runs it."""
+
+    @staticmethod
+    def _piped_build(tmp_path: Path) -> subprocess.CompletedProcess:
+        """Build a project whose first module fails a claim and whose
+        second passes, with stdout and stderr into one pipe."""
+        root = _py_project(tmp_path)
+        _write(root, "alpha.lob", (
+            "#Alpha\n\n"
+            "    def double(n):\n"
+            "        return n * 2\n\n"
+            "~example\n"
+            "    double(2) == 5\n"
+        ))
+        _write(root, "beta.lob", (
+            "#Beta\n\n"
+            "    def triple(n):\n"
+            "        return n * 3\n\n"
+            "~example\n"
+            "    triple(2) == 6\n"
+        ))
+        repo = Path(__file__).parent.parent
+        return subprocess.run(
+            [sys.executable, "-m", "notlob.cli", "-C", str(root),
+             "build", "-o", str(tmp_path / "dist")],
+            cwd=repo, env={**os.environ, "PYTHONPATH": str(repo)},
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, encoding="utf-8")
+
+    def test_the_verdict_is_the_last_line(self, tmp_path):
+        proc = self._piped_build(tmp_path)
+        assert proc.returncode == 1
+        last = proc.stdout.rstrip().splitlines()[-1]
+        assert last.startswith("ERROR  <build>"), proc.stdout
+        assert "alpha.lob" in last
+
+    def test_it_stops_at_the_first_failing_module(self, tmp_path):
+        """The later module's claims are not run."""
+        proc = self._piped_build(tmp_path)
+        assert "beta" not in proc.stdout
+
+
+class TestABuildThatBuiltSaysSoLast:
+    """Lint fails ``notlob test`` but does not stop a build: the build
+    exits 0 and its last line names the modules with lint."""
+
+    def test_lint_does_not_stop_the_build(
+        self, tmp_path, monkeypatch, capsys,
+    ):
+        root = _py_project(tmp_path)
+        _write(root, "alpha.lob", (
+            "#Alpha\n\n"
+            "    import os\n\n"
+            "    def double(n):\n"
+            "        return n * 2\n\n"
+            "~example\n"
+            "    double(2) == 4\n"
+        ))
+        _write(root, "beta.lob", "#Beta\n\n    y = 2\n")
+        out = tmp_path / "dist"
+        monkeypatch.chdir(root)
+        assert cmd_build(output_dir=out) == 0
+        assert (out / "alpha.py").exists()
+        stdout = capsys.readouterr().out
+        assert "LINT" in stdout
+        last = stdout.rstrip().splitlines()[-1]
+        assert last == f"BUILT  2 files to {out}, 1 lint in alpha.lob"
+
+    def test_a_clean_build_names_where_it_built_to(
+        self, tmp_path, capsys,
+    ):
+        root = _py_project(tmp_path)
+        lob = _write(root, "greeter.lob", (
+            "#Greeter\n\n"
+            "    def greet(name):\n"
+            "        return f'hello {name}'\n"
+        ))
+        out = tmp_path / "dist"
+        assert cmd_build(lob, out) == 0
+        last = capsys.readouterr().out.rstrip().splitlines()[-1]
+        assert last == f"BUILT  1 file to {out}"

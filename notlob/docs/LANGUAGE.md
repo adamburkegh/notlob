@@ -298,7 +298,7 @@ Available declarations:
 |------------------------|------------------------------------------------------------|
 | `~language`            | `python`, `haskell`, `typescript`                          |
 | `~external`            | a filename, relative to the project root, that `notlob build` should be aware of but not assemble |
-| `~on-build`            | a script path, in the project's own language, run after `notlob build` assembles artifacts |
+| `~on-build`            | a script path, in the project's own language, run after `notlob build` assembles artifacts; not run if any module fails to build |
 | `~keep-generated-src`  | a directory path for writing generated source alongside the normal build output, for debugging |
 
 Property-testing (Hypothesis, QuickCheck, fast-check) and unit-testing
@@ -513,8 +513,9 @@ Notlob enforces quality at two levels, both run automatically during
 `notlob test` (and `notlob build`).
 
 **Linting** — each language binding may define a linter. When it does,
-that linter is part of the test contract. 
-If a binding declares a linter but its tool is not
+that linter is part of the test contract: a lint finding fails
+`notlob test`. It does not stop `notlob build`, which names the modules
+with lint on its last line. If a binding declares a linter but its tool is not
 installed, `notlob test` fails with an error rather than silently
 skipping the check — a missing checker is never reported as a pass. A
 binding may also declare no linter at all, which is fine.

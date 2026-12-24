@@ -633,8 +633,11 @@ binding's implementation is tied to a specific library.
   check types run.
 - `notlob build` — assemble a module (or all project modules) with
   inlined deps and write artifacts to an output directory (default:
-  `dist/`).  After assembly, runs the `~on-build` hook if declared in
-  `binding.lob`.  The primary entry point for browser-target languages.
+  `dist/`).  Claims run first, module by module; the build stops at the
+  first module with a failed claim, but not on lint.  After assembly,
+  runs the `~on-build` hook if declared in `binding.lob`.  The last line
+  is the verdict (`BUILT ...` or `ERROR <build> ...`).  The primary
+  entry point for browser-target languages.
 - `notlob weave` — render a `.lob` file (or project) as Markdown.
 - `notlob graph` — the package name-graph, as a view at one of four
   levels (`outline`, `index`, `block`, `full`): as text for a reader
@@ -784,7 +787,9 @@ resolve it.
 
 **`~on-build <script>`** — a hook script in the binding's own language
 (TypeScript for TypeScript projects, Python for Python projects).
-`notlob build` runs this script after assembling artifacts, passing
+`notlob build` runs this script after assembling artifacts, and only
+when every module built (a hook may deploy, so it never sees a partial
+build), passing
 a JSON manifest as the path of a temporary file (first argument). Its
 shape is specified by `schema/build_manifest.json` (the hook is code
 written against it, so it is structured output with a schema and a

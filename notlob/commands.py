@@ -580,6 +580,24 @@ def cmd_run(
     return 0
 
 
+class Tally(NamedTuple):
+    """How testing a module, or a project, came out. A lint finding is a
+    failure of ``notlob test`` but does not stop a build."""
+    passed: int = 0
+    failed: int = 0
+    lint:   int = 0
+
+    def summary(self) -> str:
+        """``3 passed, 1 failed, 2 lint``, leaving out the zero counts
+        after the first."""
+        parts = [f"{self.passed} passed"]
+        if self.failed:
+            parts.append(f"{self.failed} failed")
+        if self.lint:
+            parts.append(f"{self.lint} lint")
+        return ", ".join(parts)
+
+
 def _test_module(
     path:               Path,
     root:               Path | None,
@@ -589,7 +607,7 @@ def _test_module(
     json_out:           dict | None     = None,
     graph:              NameGraph | None = None,
     collisions:         list | None     = None,
-) -> tuple[int, int, int]:
+) -> Tally:
     """Test one module; print per-claim output (or collect into *json_out*).
 
     *json_out*, when given, is a dict with ``"claims"`` and ``"lint"``
@@ -599,14 +617,14 @@ def _test_module(
     the *collisions* found building it (see :func:`_package_graph`);
     without one the module is built and enriched on its own.
 
-    Returns *(n_pass, n_fail, n_lint)*.  Parse or document errors count
-    as one failure and short-circuit claim execution.
+    Parse or document errors count as one failure and short-circuit
+    claim execution.
     """
     try:
         module = from_tree(parse_file(path))
     except Exception as exc:
         print(f"ERROR  <parse>  {exc}", file=sys.stderr)
-        return 0, 1, 0
+        return Tally(failed=1)
 
     language = binding.get("language")
     kit, extract_symbols = _get_binding_kit(language)
@@ -645,7 +663,7 @@ def _test_module(
     if doc_errors:
         for msg in doc_errors:
             print(msg, file=sys.stderr)
-        return 0, 1, 0
+        return Tally(failed=1)
 
     # What notlob found to run, from the graph: each binding is handed the
     # kinds it runs.
@@ -664,7 +682,7 @@ def _test_module(
             # Fail loudly rather than silently skip — a missing checker
             # must never be reported as a pass.
             print(f"ERROR  <lint>  {exc}", file=sys.stderr)
-            return 0, 1, 0
+            return Tally(failed=1)
         if json_out is None:
             for r in lint_results:
                 _print_lint_result(r)
@@ -702,9 +720,8 @@ def _test_module(
             _print_result(r, root)
 
     n_fail = sum(1 for r in non_skip if r.status != Status.PASS)
-    n_pass = len(non_skip) - n_fail
-    n_lint = len(lint_results)
-    return n_pass, n_fail, n_lint
+    return Tally(passed=len(non_skip) - n_fail, failed=n_fail,
+                 lint=len(lint_results))
 
 
 def cmd_test(
@@ -749,7 +766,7 @@ def cmd_test(
                 graph, collisions = _package_graph(root, binding)
             except ProjectParseError as exc:
                 return _report_unparsed(exc)
-        n_pass, n_fail, n_lint = _test_module(
+        tally = _test_module(
             path, root, binding, keep_generated_src, only,
             json_out=json_out, graph=graph, collisions=collisions,
         )
@@ -762,17 +779,19 @@ def cmd_test(
                 graph, collisions = _package_graph(root, binding)
             except ProjectParseError as exc:
                 return _report_unparsed(exc)
-        n_pass = n_fail = n_lint = 0
-        for lob_path in sorted(root.glob("**/*.lob")):
-            if lob_path.name == "binding.lob":
-                continue
-            p, f, lint = _test_module(
+        tallies = [
+            _test_module(
                 lob_path, root, binding, keep_generated_src, only,
                 json_out=json_out, graph=graph, collisions=collisions,
             )
-            n_pass += p
-            n_fail += f
-            n_lint += lint
+            for lob_path in sorted(root.glob("**/*.lob"))
+            if lob_path.name != "binding.lob"
+        ]
+        tally = Tally(
+            passed=sum(t.passed for t in tallies),
+            failed=sum(t.failed for t in tallies),
+            lint=sum(t.lint for t in tallies),
+        )
 
     check_errors = False
     check_findings: list[dict] = []
@@ -792,11 +811,7 @@ def cmd_test(
     if json_mode:
         output = {
             "version": _TEST_JSON_VERSION,
-            "summary": {
-                "passed": n_pass,
-                "failed": n_fail,
-                "lint": n_lint,
-            },
+            "summary": tally._asdict(),
             "claims": json_out["claims"],
             "lint": json_out["lint"],
         }
@@ -804,14 +819,9 @@ def cmd_test(
             output["checks"] = check_findings
         print(json.dumps(output, indent=2, ensure_ascii=False))
     else:
-        parts = [f"{n_pass} passed"]
-        if n_fail:
-            parts.append(f"{n_fail} failed")
-        if n_lint:
-            parts.append(f"{n_lint} lint")
-        print(f"\n{', '.join(parts)}")
+        print(f"\n{tally.summary()}")
 
-    return 1 if (n_fail or n_lint or check_errors) else 0
+    return 1 if (tally.failed or tally.lint or check_errors) else 0
 
 
 def _run_check_advisory(
@@ -1227,6 +1237,67 @@ def _run_build_hook(
             pass
 
 
+def _build_verdict_error(line: str) -> int:
+    """Print *line*, why the build failed, as its last line; return 1.
+
+    Stdout is flushed first: piped, it is buffered and stderr is not, so
+    the verdict could otherwise come out above the claims' counts."""
+    sys.stdout.flush()
+    print(line, file=sys.stderr)
+    return 1
+
+
+def _build_aborted(reason: str) -> int:
+    """Stop the build before anything is built, saying why."""
+    return _build_verdict_error(f"ERROR  {reason} — build aborted")
+
+
+def _claims_failed(file: str) -> int:
+    """Stop the build at the first module whose claims fail: later
+    modules' claims cannot change the verdict, and their passes would
+    bury it. ``notlob test`` reports every module."""
+    return _build_aborted(
+        f"<build>  claims failed in {file} (use --skip-tests to override)")
+
+
+def _not_built(files: list[str]) -> int:
+    """End a build in which these modules failed to build."""
+    return _build_verdict_error(
+        f"ERROR  <build>  failed to build {', '.join(files)}")
+
+
+def _built(
+    artifacts:  list[Path],
+    output_dir: Path,
+    linted:     dict[str, int],
+) -> int:
+    """End a build that wrote its *artifacts*, and return 0. Lint does
+    not stop a build, but the *linted* modules, each file with its count
+    of findings, are named here rather than left screens above."""
+    n = len(artifacts)
+    line = f"BUILT  {n} file{'' if n == 1 else 's'} to {output_dir}"
+    if linted:
+        line += (f", {sum(linted.values())} lint in "
+                 f"{', '.join(linted)}")
+    print(line)
+    return 0
+
+
+def _test_before_build(
+    path:       Path,
+    root:       Path | None,
+    binding:    dict,
+    graph:      NameGraph | None,
+    collisions: list | None,
+) -> Tally:
+    """Test one module as ``notlob test`` would, printing its results
+    and its counts."""
+    tally = _test_module(path, root, binding, graph=graph,
+                         collisions=collisions)
+    print(f"\n{tally.summary()}")
+    return tally
+
+
 def cmd_build(
     path:        Path | None = None,
     output_dir:  Path        = Path("dist"),
@@ -1234,9 +1305,10 @@ def cmd_build(
 ) -> int:
     """Assemble *path* (or all project modules) and write to *output_dir*.
 
-    By default, all claims are run before assembly — the build fails if
-    any claim fails or produces a lint diagnostic.  Pass
-    *skip_tests=True* (``--skip-tests``) to bypass this check.
+    By default, claims are run before assembly — the build stops at the
+    first module with a failing claim.  Lint does not stop it: the last
+    line names the modules with lint.  Pass *skip_tests=True*
+    (``--skip-tests``) to bypass this check.
 
     When *path* is omitted, discovers the project from CWD and builds
     every module.  Pass a specific *.lob* path to build a single module.
@@ -1271,28 +1343,27 @@ def cmd_build(
                 graph, collisions = _package_graph(root, binding)
             except ProjectParseError as exc:
                 return _report_unparsed(exc)
+        file = _project_relative(str(path), root)
+        linted: dict[str, int] = {}
         if not skip_tests:
             print("TEST   (running claims before build)")
-            rc = cmd_test(path, graph=graph, collisions=collisions)
-            if rc != 0:
-                print(
-                    "ERROR  <build>  claims failed — build aborted "
-                    "(use --skip-tests to override)",
-                    file=sys.stderr,
-                )
-                return 1
+            tally = _test_before_build(path, root, binding, graph,
+                                       collisions)
+            if tally.failed:
+                return _claims_failed(file)
+            if tally.lint:
+                linted[file] = tally.lint
         built = _build_one(path, kit, output_dir, graph, collisions)
         if built.failed:
-            return 1
+            return _not_built([file])
         if built.path is None:
             # Asked for this one module, and there is nothing in it to build.
-            print(f"ERROR  <build>  no code to build in {path}",
-                  file=sys.stderr)
-            return 1
+            return _build_verdict_error(
+                f"ERROR  <build>  no code to build in {path}")
         entry_points = [built.path] if built.is_entry else []
         _run_build_hook(binding, root, [built.path], output_dir,
                         entry_points=entry_points)
-        return 0
+        return _built([built.path], output_dir, linted)
 
     root, binding = _require_root()
     if root is None:
@@ -1313,45 +1384,42 @@ def cmd_build(
     except ProjectParseError as exc:
         return _report_unparsed(exc)
 
+    linted: dict[str, int] = {}
     if not skip_tests:
         print("TEST   (running claims before build)")
-        rc = 0
         for lob_path in sorted(root.glob("**/*.lob")):
             if lob_path.name == "binding.lob":
                 continue
-            if cmd_test(lob_path, graph=graph, collisions=collisions) != 0:
-                rc = 1
-        if rc != 0:
-            print(
-                "ERROR  <build>  claims failed — build aborted "
-                "(use --skip-tests to override)",
-                file=sys.stderr,
-            )
-            return 1
+            file = _project_relative(str(lob_path), root)
+            tally = _test_before_build(lob_path, root, binding, graph,
+                                       collisions)
+            if tally.failed:
+                return _claims_failed(file)
+            if tally.lint:
+                linted[file] = tally.lint
 
     if _run_check_advisory(root, binding, graph, collisions):
-        print(
-            "ERROR  <check>  semantic check errors — build aborted",
-            file=sys.stderr,
-        )
-        return 1
+        return _build_aborted("<check>  semantic check errors")
 
     artifacts:    list[Path] = []
     entry_points: list[Path] = []
-    rc = 0
+    failed:       list[str]  = []
     for lob_path in sorted(root.glob("**/*.lob")):
         if lob_path.name == "binding.lob":
             continue
         built = _build_one(lob_path, kit, output_dir, graph, collisions)
         if built.failed:
-            rc = 1
+            failed.append(_project_relative(str(lob_path), root))
         elif built.path is not None:
             artifacts.append(built.path)
             if built.is_entry:
                 entry_points.append(built.path)
+    if failed:
+        # The hook is not run on a partial build: it may deploy.
+        return _not_built(failed)
     _run_build_hook(binding, root, artifacts, output_dir,
                     entry_points=entry_points)
-    return rc
+    return _built(artifacts, output_dir, linted)
 
 
 # ── Graph export ──────────────────────────────────────────────

@@ -29,6 +29,19 @@ follows [Keep a Changelog](https://keepachangelog.com/).
   Building one prose-only module by name still exits 1, and now says why.
 - The `references` check no longer takes a word of a cited heading, as in
   `#Reading The Entries`, for a mention of a symbol of that name.
+- `notlob build` whose claims failed could end on a later module's
+  "N passed", with the failure screens above it: piped, the abort line
+  on stderr came out before the buffered stdout. The build now stops at
+  the first module whose claims fail, and ends on
+  `ERROR  <build>  claims failed in <file>`. `notlob test` still reports
+  every module.
+
+### Changed
+- Lint no longer stops `notlob build`. It is still a failure of `notlob
+  test`. A build that writes its artifacts exits 0 and ends on
+  `BUILT  <n> files to <dir>`, naming any modules with lint.
+- The `~on-build` hook is not run when a module fails to build. It used
+  to run on the modules that did build, and a hook may deploy.
 
 ## [0.6.0] - 2026-11-06
 
