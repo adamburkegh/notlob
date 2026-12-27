@@ -5,6 +5,8 @@ follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-27
+
 ### Fixed
 - TypeScript: a `tsc` finding on a line of a listed module was reported
   against the module that lists it, such as `Cannot find name` for a name
@@ -29,17 +31,17 @@ follows [Keep a Changelog](https://keepachangelog.com/).
   Building one prose-only module by name still exits 1, and now says why.
 - The `references` check no longer takes a word of a cited heading, as in
   `#Reading The Entries`, for a mention of a symbol of that name.
-- `notlob build` whose claims failed could end on a later module's
-  "N passed", with the failure screens above it: piped, the abort line
-  on stderr came out before the buffered stdout. The build now stops at
-  the first module whose claims fail, and ends on
-  `ERROR  <build>  claims failed in <file>`. `notlob test` still reports
-  every module.
+- A failed `notlob build` could end on a later module's "N passed", with
+  the failure screens above it: piped, the abort line on stderr came out
+  before the buffered stdout. The last line is now always the verdict:
+  `BUILT  <n> files to <dir>`, or an `ERROR  <build>` line naming the
+  module.
 
 ### Changed
-- Lint no longer stops `notlob build`. It is still a failure of `notlob
-  test`. A build that writes its artifacts exits 0 and ends on
-  `BUILT  <n> files to <dir>`, naming any modules with lint.
+- `notlob build` stops at the first module whose claims fail, and lint no
+  longer stops it. Lint is still a failure of `notlob test`, which still
+  reports every module; a build names its modules with lint on its last
+  line, and exits 0.
 - The `~on-build` hook is not run when a module fails to build. It used
   to run on the modules that did build, and a hook may deploy.
 
