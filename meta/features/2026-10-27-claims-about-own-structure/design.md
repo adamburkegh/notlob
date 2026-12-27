@@ -1,6 +1,8 @@
 # Bookmark: claims a project makes about its own structure
 
 **Status:** bookmark (Adam, 2026-10-27). Not designed; not for 0.6.0.
+**Superseded** by `meta/features/2026-12-24-prose-as-data/`, where
+this becomes the internal level.
 **Origin:** the discussion of what `notlob query` and `notlob graph` are
 for, after notlob-vids measured `query content`.
 
