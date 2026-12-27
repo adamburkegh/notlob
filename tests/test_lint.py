@@ -94,13 +94,13 @@ class TestLintPython:
 
     def test_missing_tool_raises(self, monkeypatch):
         """A non-empty module with ruff absent raises, never returns []."""
-        from notlob.bindings import LintToolUnavailable
+        from notlob.bindings import ToolUnavailable
         import notlob.bindings.python.lint as lint_mod
         monkeypatch.setattr(
             lint_mod.importlib.util, "find_spec", lambda name: None
         )
         src = "#M\n\n    x = 1\n"
-        with pytest.raises(LintToolUnavailable):
+        with pytest.raises(ToolUnavailable):
             lint_python(_module(src))
 
     def test_clean_code_no_results(self):

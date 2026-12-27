@@ -538,7 +538,8 @@ assembles the kit and exposes `kit: BindingKit` plus `extract_symbols`.
 The three built-in bindings broadly share a shape — `assemble.py`,
 `symbols.py`, `runner.py`, `lint.py` — with binding-specific extras
 where a language's toolchain needs them (TypeScript's `tokenizer.py`
-for claim-completion scanning). See each directory directly for its
+for claim-completion scanning, and `typecheck.py` in place of
+`lint.py`). See each directory directly for its
 current file layout, rather than a listing here that only one of us
 remembers to update.
 
@@ -562,12 +563,12 @@ actually loaded.
 
 `BindingKit` (`notlob.bindings.BindingKit`) is a dataclass that
 composes callables — one per tooling concern (symbol/call extraction,
-assembly, the three claim runners, linting, build) — so the name-graph
-and claim runner can ask for exactly the capability they need without
-coupling to a particular language. See the class's own docstring for
-the full field list and each callable's signature; duplicating that
-list here would just be a second copy to keep in sync with the actual
-dataclass.
+assembly, the three claim runners, compiling, linting, build) — so the
+name-graph and claim runner can ask for exactly the capability they
+need without coupling to a particular language. See the class's own
+docstring for the full field list and each callable's signature;
+duplicating that list here would just be a second copy to keep in sync
+with the actual dataclass.
 
 The declarations in a `#Binding` section (`~language python`,
 `~external`, `~on-build`, `~keep-generated-src`) map to submodule
@@ -625,12 +626,16 @@ binding's implementation is tied to a specific library.
   languages (Haskell) this invokes the compiler and runtime; for
   interpreted languages it exec's directly.
 - `notlob test` — run all claims (examples, properties, #Tests) and
-  report results by address.  Runs the linter when the binding declares
-  one (`kit.lint is not None`); if it does but the tool is missing,
-  the run fails (`ERROR <lint>`) rather than silently skipping — a
-  missing checker is never reported as a pass.  Exit 1 on any failure or
-  lint diagnostic.  `--only lint|examples|props|tests` restricts which
-  check types run.
+  report results by address.  First runs the binding's compile step
+  when it declares one (`kit.compile`, for a runner that does not
+  compile the code itself: TypeScript's `tsx` does not type-check, so
+  `tsc` does); a compile error (`ERROR <compile>`) stops the module's
+  claims and counts as a failure, whatever `--only` asks for.  Runs the
+  linter when the binding declares one (`kit.lint is not None`).  If a
+  declared tool is missing the run fails (`ERROR <compile>` or
+  `ERROR <lint>`) rather than silently skipping — a missing checker is
+  never reported as a pass.  Exit 1 on any failure or lint diagnostic.
+  `--only lint|examples|props|tests` restricts which check types run.
 - `notlob build` — assemble a module (or all project modules) with
   inlined deps and write artifacts to an output directory (default:
   `dist/`).  Claims run first, module by module; the build stops at the
@@ -838,12 +843,12 @@ source files.
 
 ## Later Features
 
-**TypeScript style linting.** The TypeScript binding's linter is
-`tsc --noEmit` — type-checking, which catches the errors `tsx` skips at
-runtime (the highest-value check, since nothing else in the pipeline
-type-checks). A complementary *style* linter — Biome (fast, zero-config,
-ruff-equivalent) or ESLint — could run alongside `tsc` as a second
-layer; this is not yet implemented.
+**TypeScript style linting.** The TypeScript binding has no linter.
+Its `tsc --noEmit` type check is its compile step, not lint: `tsx`
+skips type errors at runtime, so `tsc` is what refuses code that does
+not compile. A *style* linter — Biome (fast, zero-config,
+ruff-equivalent) or ESLint — would be the binding's lint; this is not
+yet implemented.
 
 **TypeScript build output.** `notlob build` for TypeScript currently
 produces a `.ts` source file.  The natural next step is to invoke

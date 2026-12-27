@@ -191,11 +191,11 @@ class TestLintHaskellUnit:
 
     def test_missing_tool_raises(self, monkeypatch):
         """A non-empty module with hlint absent raises, never returns []."""
-        from notlob.bindings import LintToolUnavailable
+        from notlob.bindings import ToolUnavailable
         import notlob.bindings.haskell.lint as hlint_mod
         monkeypatch.setattr(hlint_mod, "_hlint_cmd", lambda: None)
         src = "#M\n\n    f :: Int -> Int\n    f x = x\n"
-        with pytest.raises(LintToolUnavailable):
+        with pytest.raises(ToolUnavailable):
             lint_haskell(_module(src))
 
     @requires_hlint

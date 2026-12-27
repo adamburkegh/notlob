@@ -5,6 +5,19 @@ follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Fixed
+- TypeScript: in 0.6.1 a type error no longer stopped `notlob build`,
+  because `tsc` was filed as the binding's lint and lint had stopped
+  stopping builds. A `tsc` type error is now a compile error: reported
+  as `ERROR  <compile>`, its module runs no claims and has failed, and a
+  build stops at it. The binding has no lint now.
+
+### Changed
+- `notlob test --format json` is version 2: `tsc` errors are in a new
+  `compile` list, with the same fields as `lint`, rather than in `lint`.
+- `LintToolUnavailable` is `ToolUnavailable`, raised for a missing
+  compile or lint tool.
+
 ## [0.6.1] - 2026-12-27
 
 ### Fixed

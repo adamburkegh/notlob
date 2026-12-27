@@ -15,8 +15,8 @@ toolchain:
 - Run `npm install` to fetch them — the npm analog of `pip install`.
 
 The runner discovers `tsx` (then `ts-node`) from the project's
-`node_modules/.bin` first, then `PATH`; the linter discovers `tsc` the
-same way. `fast-check` is located as a package directory rather than a
+`node_modules/.bin` first, then `PATH`; the compile step discovers `tsc`
+the same way. `fast-check` is located as a package directory rather than a
 binary. On Windows the `.cmd` shim is preferred for executables (the
 extensionless shim is not directly executable).
 
@@ -35,16 +35,19 @@ invisible.  The ceiling is real but bounded: bare function calls —
 the dominant call form in functional-style TypeScript — are reliably
 captured.
 
-## Linting
+## Compiling
 
 `tsc --noEmit` — type-checking. Because `tsx` strips types and runs
 without checking them, `tsc` is the only stage that catches type errors,
-which makes it the binding's linter (correctness, not style).
-Diagnostics map back to `.lob` section addresses. If `tsc` is not
-installed, `notlob test` fails — a missing checker is never reported as a
-pass.
+so its diagnostics are compile errors (`ERROR  <compile>`), not lint: a
+module with one runs no claims and has failed, so `notlob test` fails
+and `notlob build` stops at it. Diagnostics map back to `.lob` section
+addresses. If `tsc` is not installed, `notlob test` fails — a missing
+checker is never reported as a pass.
 
-The scaffolded `tsconfig.json` mirrors the linter's flags (target
+The binding has no lint. A style linter (Biome, ESLint) would be one.
+
+The scaffolded `tsconfig.json` mirrors the compile step's flags (target
 `ES2020`, `DOM` lib, non-strict) so an editor and `notlob test` agree.
 
 ## Claims

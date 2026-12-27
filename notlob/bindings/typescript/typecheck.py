@@ -1,17 +1,16 @@
-"""notlob.bindings.typescript.lint — tsc-based type checker for TS modules.
+"""notlob.bindings.typescript.typecheck — the TypeScript compile step.
 
 Assembles a Module into TypeScript and runs ``tsc --noEmit`` over it,
 translating each diagnostic's line number back to a notlob section
 address via the ``// <address>`` location comments the assembler emits.
 
-Why ``tsc`` rather than a style linter
---------------------------------------
+Why a compile step, not lint
+----------------------------
 The runner executes modules with ``tsx``, which strips types and runs
-without type-checking — so genuine type errors otherwise slip through
-to runtime.  ``tsc --noEmit`` is the only stage that catches them, which
-makes it the highest-value "lint" for the TypeScript binding.  A style
-linter (Biome/ESLint) would be a complementary second layer; this
-module covers correctness first.
+without type-checking, so ``tsc`` is the only stage that checks the code
+compiles. Its diagnostics are compile errors, as GHC's are for Haskell:
+a module with one runs no claims and has failed. A style linter
+(Biome/ESLint) would be the binding's lint, a separate layer.
 
 Dependency context
 ------------------
@@ -19,15 +18,15 @@ When a project root is available, lob-ref dependency sources are
 prepended before type-checking so cross-module names resolve.  Only the
 modules *module* lists are, so a name from any other is undefined.  The
 prepended line count is subtracted from each reported line before the
-source-map lookup, and a finding on a prepended line is left to the lint
-of the module it is in.
+source-map lookup, and an error on a prepended line is left to the
+module it is in.
 
 Tool contract
 -------------
-Because the kit sets ``lint`` to this function, type-checking is part of
-the test contract.  When ``tsc`` cannot be found (project-local
-``node_modules/.bin/tsc`` or on PATH), ``LintToolUnavailable`` is raised
-so ``notlob test`` fails loudly — mirroring how the runner errors when
+Because the kit sets ``compile`` to this function, type-checking is part
+of the test contract.  When ``tsc`` cannot be found (project-local
+``node_modules/.bin/tsc`` or on PATH), ``ToolUnavailable`` is raised so
+``notlob test`` fails loudly — mirroring how the runner errors when
 ``tsx`` is missing — rather than silently reporting a false pass.  A
 module with no code produces no source to check and returns ``[]``
 without needing the tool.
@@ -43,7 +42,7 @@ from pathlib import Path
 from typing import Sequence
 
 from notlob.bindings import (
-    ClaimToRun, LintResult, LintToolUnavailable, parse_source_map,
+    ClaimToRun, CompileError, ToolUnavailable, parse_source_map,
 )
 from notlob.bindings.typescript.assemble import assemble
 from notlob.bindings.typescript.runner import node_bin
@@ -66,13 +65,13 @@ _TSC_FLAGS = [
 ]
 
 
-def lint_typescript(
+def typecheck_typescript(
     module: Module,
     claims: Sequence[ClaimToRun],
     *,
     root: Path | None = None,
-) -> list[LintResult]:
-    """Assemble *module* and run ``tsc --noEmit``; return LintResults.
+) -> list[CompileError]:
+    """Assemble *module* and run ``tsc --noEmit``; return its errors.
 
     *claims* are accepted for the kit's call shape; ``tsc`` checks the
     assembled source only, which leaves claims out.
@@ -80,7 +79,7 @@ def lint_typescript(
     When *root* is provided and the module has lob-ref dependencies,
     their assembled sources are prepended so cross-module names resolve.
 
-    Raises ``LintToolUnavailable`` when tsc cannot be found.  Returns an
+    Raises ``ToolUnavailable`` when tsc cannot be found.  Returns an
     empty list when the module produces no assembler output (nothing to
     check, so the tool is not needed).
     """
@@ -137,18 +136,18 @@ def _run_tsc(
     offset:     int,
     fallback:   str,
     root:       Path | None,
-) -> list[LintResult]:
+) -> list[CompileError]:
     """Type-check *source* with ``tsc --noEmit`` and translate diagnostics.
 
     *offset* is subtracted from each reported line before the source-map
     lookup; *fallback* is used when the adjusted line is not in the map.
 
-    Raises ``LintToolUnavailable`` if tsc is not installed.  Returns an
+    Raises ``ToolUnavailable`` if tsc is not installed.  Returns an
     empty list when tsc runs but emits no diagnostics.
     """
     tsc = node_bin('tsc', root)
     if tsc is None:
-        raise LintToolUnavailable(
+        raise ToolUnavailable(
             "tsc not found. Install typescript "
             "(project-local node_modules/.bin/tsc or on PATH)."
         )
@@ -183,10 +182,10 @@ def _parse_tsc_output(
     source_map: dict[int, str],
     offset:     int,
     fallback:   str,
-) -> list[LintResult]:
-    """Parse tsc stdout into LintResults via the source map, less those
+) -> list[CompileError]:
+    """Parse tsc stdout into CompileErrors via the source map, less those
     on the first *offset* lines, which are the dependencies'."""
-    results: list[LintResult] = []
+    results: list[CompileError] = []
     for line in output.splitlines():
         m = _DIAG_RE.match(line)
         if not m:
@@ -198,10 +197,10 @@ def _parse_tsc_output(
 
         adjusted = row - offset
         if adjusted < 1:
-            continue   # a dependency's line: its own lint reports it
+            continue   # a dependency's line: its own check reports it
         addr = source_map.get(adjusted, fallback)
 
-        results.append(LintResult(
+        results.append(CompileError(
             address=addr,
             code=code,
             message=message,

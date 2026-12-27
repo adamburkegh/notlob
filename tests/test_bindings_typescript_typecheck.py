@@ -1,4 +1,4 @@
-"""Tests for the TypeScript tsc-based linter.
+"""Tests for the TypeScript compile step, a ``tsc`` type check.
 
 ``_parse_tsc_output`` translates tsc diagnostic lines to notlob section
 addresses via the source map; these unit tests run unconditionally.
@@ -17,11 +17,11 @@ import pytest
 
 from kitcalls import collecting
 from notlob import from_tree, parse
-from notlob.bindings.typescript import lint as typescript_lint
-from notlob.bindings.typescript.lint import _parse_tsc_output
+from notlob.bindings.typescript import typecheck as typescript_typecheck
+from notlob.bindings.typescript.typecheck import _parse_tsc_output
 from notlob.bindings.typescript.runner import node_bin
 
-lint_typescript = collecting(typescript_lint.lint_typescript)
+typecheck_typescript = collecting(typescript_typecheck.typecheck_typescript)
 
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -58,7 +58,7 @@ class TestParseTscOutput:
         results = _parse_tsc_output(out, {3: "main/mod"}, 7, "fallback")
         assert results[0].address == "main/mod"
 
-    def test_a_finding_on_a_dependencys_line_is_not_the_modules(self):
+    def test_an_error_on_a_dependencys_line_is_not_the_modules(self):
         out = (
             "/tmp/x.ts(7,1): error TS2304: Cannot find name 'a'.\n"
             "/tmp/x.ts(8,1): error TS2304: Cannot find name 'b'."
@@ -104,39 +104,39 @@ class TestParseTscOutput:
 class TestMissingTool:
     def test_missing_tsc_raises(self, monkeypatch):
         """A non-empty module with tsc absent raises, never returns []."""
-        from notlob.bindings import LintToolUnavailable
-        import notlob.bindings.typescript.lint as ts_lint
-        monkeypatch.setattr(ts_lint, "node_bin", lambda name, root: None)
+        from notlob.bindings import ToolUnavailable
+        monkeypatch.setattr(
+            typescript_typecheck, "node_bin", lambda name, root: None)
         mod = _module('#M\n\n    const x: number = 1\n')
-        with pytest.raises(LintToolUnavailable):
-            lint_typescript(mod, root=None)
+        with pytest.raises(ToolUnavailable):
+            typecheck_typescript(mod, root=None)
 
     def test_no_code_no_tool_returns_empty(self, monkeypatch):
         """No code to check → no tool needed → [] even when tsc absent."""
-        import notlob.bindings.typescript.lint as ts_lint
-        monkeypatch.setattr(ts_lint, "node_bin", lambda name, root: None)
+        monkeypatch.setattr(
+            typescript_typecheck, "node_bin", lambda name, root: None)
         mod = _module('#M\n\nJust prose.\n')
-        assert lint_typescript(mod, root=None) == []
+        assert typecheck_typescript(mod, root=None) == []
 
 
 # ── Integration: real tsc ─────────────────────────────────────
 
 @_TSC_SKIP
-class TestLintTypescriptIntegration:
-    def test_clean_module_no_findings(self):
+class TestTypecheckTypescriptIntegration:
+    def test_clean_module_no_errors(self):
         mod = _module('#T\n\n    const x: number = 1\n')
-        assert lint_typescript(mod, root=_REPO_ROOT) == []
+        assert typecheck_typescript(mod, root=_REPO_ROOT) == []
 
     def test_type_error_flagged(self):
         mod = _module('#Bad Mod\n\n    const x: number = "s"\n')
-        results = lint_typescript(mod, root=_REPO_ROOT)
+        results = typecheck_typescript(mod, root=_REPO_ROOT)
         assert len(results) >= 1
         assert results[0].code == "TS2322"
         assert results[0].address == "bad/mod"
 
     def test_undefined_name_flagged(self):
         mod = _module('#T\n\n    const y = notDefinedAnywhere\n')
-        results = lint_typescript(mod, root=_REPO_ROOT)
+        results = typecheck_typescript(mod, root=_REPO_ROOT)
         assert any(r.code == "TS2304" for r in results)
 
     def test_subheading_error_address(self):
@@ -144,26 +144,26 @@ class TestLintTypescriptIntegration:
             '#T\n\n    const a: number = 1\n\n'
             '##Section\n\n    const b: number = "x"\n'
         )
-        results = lint_typescript(mod, root=_REPO_ROOT)
+        results = typecheck_typescript(mod, root=_REPO_ROOT)
         assert any(r.address == "t#Section" for r in results)
         # The clean module-level block is not flagged.
         assert all(r.address != "t" for r in results)
 
     def test_no_code_returns_empty(self):
         mod = _module('#T\n\nJust prose, no code.\n')
-        assert lint_typescript(mod, root=_REPO_ROOT) == []
+        assert typecheck_typescript(mod, root=_REPO_ROOT) == []
 
-    def test_valid_dom_usage_no_findings(self):
+    def test_valid_dom_usage_no_errors(self):
         # DOM lib is enabled, so document/HTMLElement resolve cleanly.
         mod = _module(
             '#T\n\n    const el = document.createElement("div")\n'
             '    el.textContent = "hi"\n'
         )
-        assert lint_typescript(mod, root=_REPO_ROOT) == []
+        assert typecheck_typescript(mod, root=_REPO_ROOT) == []
 
 
 # Top lists Middle, and Middle uses Base, which Top may not list or may
-# list after it. What Middle's own lines come to is Middle's finding.
+# list after it. What Middle's own lines come to is Middle's error.
 
 _BASE = "#Base\n\n    const BASE: number = 1\n"
 _MIDDLE = (
@@ -178,34 +178,36 @@ def _refs(*titles: str) -> str:
 
 
 @_TSC_SKIP
-class TestADependencysFindingIsItsOwn:
+class TestADependencysErrorIsItsOwn:
     @pytest.fixture
-    def lint(self, tmp_path, monkeypatch):
-        """Lint of a Top module in a project with Base and Middle."""
+    def typecheck(self, tmp_path, monkeypatch):
+        """The type check of a Top module in a project with Base and
+        Middle."""
         tsc = node_bin("tsc", _REPO_ROOT)
         monkeypatch.setattr(
-            typescript_lint, "node_bin", lambda name, root: tsc)
+            typescript_typecheck, "node_bin", lambda name, root: tsc)
         (tmp_path / "base.lob").write_text(_BASE, encoding="utf-8")
         (tmp_path / "middle.lob").write_text(_MIDDLE, encoding="utf-8")
-        return lambda text: lint_typescript(_module(text), root=tmp_path)
+        return lambda text: typecheck_typescript(
+            _module(text), root=tmp_path)
 
-    def test_a_name_top_does_not_list(self, lint):
-        assert lint("#Top\n\n    const t: number = MIDDLE\n"
-                    + _refs("Middle")) == []
+    def test_a_name_top_does_not_list(self, typecheck):
+        assert typecheck("#Top\n\n    const t: number = MIDDLE\n"
+                         + _refs("Middle")) == []
 
-    def test_a_module_listed_after_the_one_that_uses_it(self, lint):
-        assert lint("#Top\n\n    const t: number = MIDDLE + BASE\n"
-                    + _refs("Middle", "Base")) == []
+    def test_a_module_listed_after_the_one_that_uses_it(self, typecheck):
+        assert typecheck("#Top\n\n    const t: number = MIDDLE + BASE\n"
+                         + _refs("Middle", "Base")) == []
 
     def test_the_module_itself_may_not_use_a_name_it_does_not_list(
-        self, lint,
+        self, typecheck,
     ):
-        results = lint("#Top\n\n    const t: number = MIDDLE + BASE\n"
-                       + _refs("Middle"))
+        results = typecheck("#Top\n\n    const t: number = MIDDLE + BASE\n"
+                            + _refs("Middle"))
         assert [(r.address, r.message) for r in results] == [
             ("top", "Cannot find name 'BASE'.")]
 
-    def test_the_modules_own_type_error_is_still_found(self, lint):
-        results = lint("#Top\n\n    const t: string = MIDDLE\n"
-                       + _refs("Middle"))
+    def test_the_modules_own_type_error_is_still_found(self, typecheck):
+        results = typecheck("#Top\n\n    const t: string = MIDDLE\n"
+                            + _refs("Middle"))
         assert [(r.address, r.code) for r in results] == [("top", "TS2322")]

@@ -119,6 +119,7 @@ class TestExampleProject:
         expected = _EXPECTED_FAILURES.get(project.name, set())
         assert failing == expected, doc
         assert doc["lint"] == [], doc["lint"]
+        assert doc["compile"] == [], doc["compile"]
         assert [c for c in doc["checks"] if c["severity"] == "error"] == []
         assert doc["claims"], "the project ran no claims"
         # A module that could not be checked at all (a parse, address or

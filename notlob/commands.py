@@ -36,7 +36,7 @@ from notlob import (
     EdgeKind, NodeKind, AddressCollisionError,
 )
 from notlob.bindings import (
-    ClaimResult, LintResult, LintToolUnavailable, Status,
+    ClaimResult, CompileError, LintResult, Status, ToolUnavailable,
 )
 from notlob.bindings.python.runner import _resolve_python_interpreter
 from notlob.bindings import ClaimToRun
@@ -173,7 +173,7 @@ def _check_address(
 
 #: Version of the ``notlob test --format json`` document (see
 #: ``notlob/schema/test_result.json``). Bumped on a breaking change.
-_TEST_JSON_VERSION = 1
+_TEST_JSON_VERSION = 2
 
 
 #: Version of the ``notlob check --format json`` document
@@ -246,8 +246,9 @@ def _result_dict(r: ClaimResult, kind: str, root: Path | None) -> dict:
     return d
 
 
-def _lint_dict(r: LintResult) -> dict:
-    """Convert a LintResult to a JSON-serialisable dict."""
+def _diagnostic_dict(r: LintResult | CompileError) -> dict:
+    """Convert a lint finding or a compile error, which have one shape,
+    to a JSON-serialisable dict."""
     return {
         "address": r.address,
         "code": r.code,
@@ -280,6 +281,11 @@ def _print_result(r: ClaimResult, root: Path | None) -> None:
 
 def _print_lint_result(r: LintResult) -> None:
     print(f"LINT   {r.address}  {r.code}: {r.message} (col {r.col})")
+
+
+def _print_compile_error(r: CompileError) -> None:
+    print(f"ERROR  <compile>  {r.address}  {r.code}: {r.message} "
+          f"(col {r.col})", file=sys.stderr)
 
 
 # ── The graph of a command ────────────────────────────────────
@@ -610,15 +616,15 @@ def _test_module(
 ) -> Tally:
     """Test one module; print per-claim output (or collect into *json_out*).
 
-    *json_out*, when given, is a dict with ``"claims"`` and ``"lint"``
-    lists that this call appends to instead of printing.
+    *json_out*, when given, is a dict with ``"claims"``, ``"lint"`` and
+    ``"compile"`` lists that this call appends to instead of printing.
 
     *graph* is the package graph of the project the module is in, with
     the *collisions* found building it (see :func:`_package_graph`);
     without one the module is built and enriched on its own.
 
-    Parse or document errors count as one failure and short-circuit
-    claim execution.
+    Parse, document or compile errors count as one failure and
+    short-circuit claim execution.
     """
     try:
         module = from_tree(parse_file(path))
@@ -672,12 +678,30 @@ def _test_module(
     def _of(*kinds: str) -> list[ClaimToRun]:
         return [c for c in claims if c.kind in kinds]
 
+    # ── Compile ───────────────────────────────────────────────
+    # Whatever --only asks for: code that does not compile supports no
+    # claim.
+    if kit.compile is not None:
+        try:
+            compile_errors = kit.compile(module, claims, root=root)
+        except ToolUnavailable as exc:
+            print(f"ERROR  <compile>  {exc}", file=sys.stderr)
+            return Tally(failed=1)
+        if compile_errors:
+            if json_out is None:
+                for e in compile_errors:
+                    _print_compile_error(e)
+            else:
+                json_out["compile"] += [
+                    _diagnostic_dict(e) for e in compile_errors]
+            return Tally(failed=1)
+
     # ── Lint ──────────────────────────────────────────────────
     lint_results: list[LintResult] = []
     if run_lint and kit.lint is not None:
         try:
             lint_results = kit.lint(module, claims, root=root)
-        except LintToolUnavailable as exc:
+        except ToolUnavailable as exc:
             # The binding declares a linter but its tool is missing.
             # Fail loudly rather than silently skip — a missing checker
             # must never be reported as a pass.
@@ -714,7 +738,7 @@ def _test_module(
         json_out["claims"] += [
             _result_dict(r, kind, root) for kind, r in kinded
         ]
-        json_out["lint"] += [_lint_dict(r) for r in lint_results]
+        json_out["lint"] += [_diagnostic_dict(r) for r in lint_results]
     else:
         for r in results:
             _print_result(r, root)
@@ -755,7 +779,7 @@ def cmd_test(
     """
     json_mode = fmt == "json"
     json_out: dict | None = (
-        {"claims": [], "lint": []} if json_mode else None
+        {"claims": [], "lint": [], "compile": []} if json_mode else None
     )
 
     if path is not None:
@@ -814,6 +838,7 @@ def cmd_test(
             "summary": tally._asdict(),
             "claims": json_out["claims"],
             "lint": json_out["lint"],
+            "compile": json_out["compile"],
         }
         if path is None:
             output["checks"] = check_findings
@@ -985,9 +1010,9 @@ def _render_package_json(project_slug: str) -> str:
 
 
 def _render_tsconfig() -> str:
-    """Return a ``tsconfig.json`` aligned with notlob's tsc linter flags.
+    """Return a ``tsconfig.json`` aligned with notlob's tsc flags.
 
-    Mirrors the options ``lint_typescript`` passes to ``tsc --noEmit``
+    Mirrors the options ``typecheck_typescript`` passes to ``tsc --noEmit``
     so an editor / standalone ``tsc`` agrees with ``notlob test``.
     """
     data = {

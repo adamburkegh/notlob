@@ -11,6 +11,7 @@ and gave a bare file name.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import jsonschema
@@ -86,7 +87,7 @@ def _line_of(text: str, needle: str) -> int:
 class TestSingleFile:
     def test_claims_are_their_own_list(self, project, capsys):
         _rc, doc = _run(capsys, project / "pkg" / "calc.lob")
-        assert doc["version"] == 1
+        assert doc["version"] == 2
         assert "results" not in doc
         assert {c["kind"] for c in doc["claims"]} == {
             "EXAMPLE", "PROPERTY", "TEST_LINES",
@@ -191,6 +192,58 @@ class TestSchema:
         _rc, doc = _run(capsys, path)
         schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
         jsonschema.validate(doc, schema)
+
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+
+_TS_BINDING = "#Ts Repro\n\n---\n\n#Binding\n    ~language typescript\n"
+
+# A type error: tsx would run it, tsc refuses it.
+_TS_BAD = (
+    "#Bad\n\n"
+    "    const n: number = 'one';\n\n"
+    "~example\n"
+    "    n === 'one'\n"
+)
+
+
+class TestACompileError:
+    """A TypeScript type error is a compile error, not lint: its module
+    runs no claims and has failed, and the message is kept."""
+
+    @pytest.fixture
+    def bad(self, tmp_path, monkeypatch):
+        """tsc and tsx are under this repository's node_modules."""
+        bin_dir = _REPO_ROOT / "node_modules" / ".bin"
+        monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}"
+                                   f"{os.environ['PATH']}")
+        _write(tmp_path, "binding.lob", _TS_BINDING)
+        path = _write(tmp_path, "bad.lob", _TS_BAD)
+        monkeypatch.chdir(tmp_path)
+        return path
+
+    def test_it_is_in_its_own_list(self, bad, capsys):
+        rc, doc = _run(capsys, bad)
+        assert rc == 1
+        assert [(e["address"], e["code"]) for e in doc["compile"]] == [
+            ("bad", "TS2322")]
+        assert "not assignable" in doc["compile"][0]["message"]
+        assert doc["lint"] == []
+
+    def test_its_module_runs_no_claims(self, bad, capsys):
+        _rc, doc = _run(capsys, bad)
+        assert doc["claims"] == []
+        assert doc["summary"] == {"passed": 0, "failed": 1, "lint": 0}
+
+    def test_it_conforms_to_the_schema(self, bad, capsys):
+        _rc, doc = _run(capsys, bad)
+        schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
+        jsonschema.validate(doc, schema)
+
+    def test_text_mode_reports_it_as_an_error(self, bad, capsys):
+        assert cmd_test(bad) == 1
+        err = capsys.readouterr().err
+        assert "ERROR  <compile>  bad  TS2322:" in err
 
     def test_every_schema_is_packaged(self):
         """A schema missing from package-data is in a checkout but not an

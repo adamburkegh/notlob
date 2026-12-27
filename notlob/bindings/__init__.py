@@ -94,14 +94,15 @@ class Submitted(NamedTuple):
     source_line: int | None
 
 
-class LintToolUnavailable(Exception):
-    """Raised when a binding declares a linter but its tool is absent.
+class ToolUnavailable(Exception):
+    """Raised when a binding declares a lint or compile step but its tool
+    is absent.
 
-    A binding may legitimately have no linter (``BindingKit.lint`` is
-    ``None``) — that is not an error.  But when ``lint`` *is* set, the
-    underlying tool (ruff, hlint, tsc, ...) is part of the test
-    contract: if it cannot be found, ``notlob test`` fails loudly rather
-    than silently skipping type/style checks and reporting a false pass.
+    A binding may legitimately have neither (``BindingKit.lint`` or
+    ``BindingKit.compile`` is ``None``) — that is not an error.  But when
+    one *is* set, the underlying tool (ruff, hlint, tsc, ...) is part of
+    the test contract: if it cannot be found, ``notlob test`` fails loudly
+    rather than silently skipping the check and reporting a false pass.
     Mirrors how the claim runner errors when its runtime is missing.
     """
 
@@ -311,6 +312,13 @@ class BindingKit:
     lint             (module, claims, *, root=None) -> list[LintResult],
                      or None when the binding does not support static
                      analysis.
+    compile          (module, claims, *, root=None)
+                     -> list[CompileError], the language's own check that
+                     the code compiles, for a binding whose runner skips
+                     it (TypeScript's tsx does not type-check). None when
+                     the runner compiles the code itself, as Python's and
+                     GHC's do. A module with compile errors runs no
+                     claims and has failed.
     extension        File extension for build artifacts (e.g. ``"py"``,
                      ``"hs"``, ``"ts"``).
     comment_prefix   Location-comment prefix used in assembled/build
@@ -359,9 +367,9 @@ class BindingKit:
     the module's own code and load nothing themselves. It is empty when
     there is no project to load from.
 
-    Runner and lint callables are typed as Callable[..., list] to avoid
-    a circular import; element types are ClaimResult and LintResult
-    respectively.
+    Runner, lint and compile callables are typed as Callable[..., list]
+    to avoid a circular import; element types are ClaimResult,
+    LintResult and CompileError respectively.
     """
     extract_symbols: Extractor
     assemble:        Assembler
@@ -369,6 +377,7 @@ class BindingKit:
     run_properties:  Callable[..., list]
     run_tests:       Callable[..., list]
     lint:            Callable[..., list] | None = None
+    compile:         Callable[..., list] | None = None
     extract_calls:   CallExtractor       | None = None
     extension:       str                        = "py"
     comment_prefix:  str                        = "#"
@@ -385,6 +394,22 @@ class LintResult:
 
     address  Section address, e.g. 'roman/numerals#Decoding'
     code     Rule code, e.g. 'E501' or 'F401'
+    message  Human-readable diagnostic message
+    col      Column number (1-based)
+    """
+    address: str
+    code:    str
+    message: str
+    col:     int = 1
+
+
+@dataclass(frozen=True)
+class CompileError:
+    """The language's refusal of the code, e.g. a tsc type error. Unlike a
+    lint finding it stops the module: its claims are not run.
+
+    address  Section address, e.g. 'roman/numerals#Decoding'
+    code     The compiler's code, e.g. 'TS2322'
     message  Human-readable diagnostic message
     col      Column number (1-based)
     """

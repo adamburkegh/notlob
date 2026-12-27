@@ -18,12 +18,12 @@ The runner requires ``tsx`` (preferred) or ``ts-node`` on PATH, or
 available ``run_examples``, ``run_tests``, and ``run_properties``
 return a single ERROR result rather than raising.
 
-Linting
--------
-``kit.lint`` runs ``tsc --noEmit`` for type-checking — the type errors
-``tsx`` skips at runtime.  Requires ``tsc`` (project-local
-``node_modules/.bin/tsc`` or on PATH); degrades to no findings when
-absent.  See ``lint.py``.
+Compiling
+---------
+``kit.compile`` runs ``tsc --noEmit`` — the type check ``tsx`` skips at
+runtime — and its diagnostics are compile errors.  Requires ``tsc``
+(project-local ``node_modules/.bin/tsc`` or on PATH).  The binding has
+no lint.  See ``typecheck.py``.
 """
 
 from pathlib import Path
@@ -31,7 +31,7 @@ from typing import Sequence
 
 from notlob.bindings import BindingKit, ClaimToRun, run_bodies
 from notlob.bindings.typescript.assemble import assemble
-from notlob.bindings.typescript.lint import lint_typescript
+from notlob.bindings.typescript.typecheck import typecheck_typescript
 from notlob.bindings.typescript.runner import (
     _build_module_source,
     run_examples, run_properties, run_tests,
@@ -120,7 +120,7 @@ kit = BindingKit(
     run_examples=run_examples,
     run_properties=run_properties,
     run_tests=run_tests,
-    lint=lint_typescript,
+    compile=typecheck_typescript,
     extension='ts',
     comment_prefix='//',
     build=build_typescript,

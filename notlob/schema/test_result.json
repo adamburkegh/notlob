@@ -4,16 +4,16 @@
   "title": "TestResult",
   "description": "The document printed by `notlob test --format json`. Stdout holds only this document; diagnostics go to stderr. Exit codes are unchanged by --format. If a .lob file of the project does not parse, nothing is printed to stdout, each failure goes to stderr, and the exit code is 1. `version` is bumped on a breaking change.",
   "type": "object",
-  "required": ["version", "summary", "claims", "lint"],
+  "required": ["version", "summary", "claims", "lint", "compile"],
   "additionalProperties": false,
   "properties": {
     "version": {
-      "description": "Version of this document's shape.",
+      "description": "Version of this document's shape. 2 added `compile`, which holds the TypeScript type errors that version 1 put in `lint`.",
       "type": "integer",
-      "const": 1
+      "const": 2
     },
     "summary": {
-      "description": "Counts over the run. `failed` counts FAIL and ERROR claims and any module that could not be parsed or checked; SKIP claims are not counted.",
+      "description": "Counts over the run. `failed` counts FAIL and ERROR claims and any module that could not be parsed, checked or compiled; SKIP claims are not counted.",
       "type": "object",
       "required": ["passed", "failed", "lint"],
       "additionalProperties": false,
@@ -32,6 +32,11 @@
       "description": "Linter findings, separate from claims.",
       "type": "array",
       "items": {"$ref": "#/definitions/LintFinding"}
+    },
+    "compile": {
+      "description": "Compile errors, from a binding whose runner does not compile the code itself (TypeScript's `tsc`). A module with any runs no claims, so none of its claims are listed, and it counts as one failure.",
+      "type": "array",
+      "items": {"$ref": "#/definitions/CompileError"}
     },
     "checks": {
       "description": "Semantic-check findings from `notlob check`. Present in a whole-project run (possibly empty), absent for a single-file run.",
@@ -85,6 +90,17 @@
       }
     },
     "LintFinding": {
+      "type": "object",
+      "required": ["address", "code", "message", "col"],
+      "additionalProperties": false,
+      "properties": {
+        "address": {"type": "string"},
+        "code":    {"type": "string"},
+        "message": {"type": "string"},
+        "col":     {"type": "integer", "minimum": 1}
+      }
+    },
+    "CompileError": {
       "type": "object",
       "required": ["address", "code", "message", "col"],
       "additionalProperties": false,

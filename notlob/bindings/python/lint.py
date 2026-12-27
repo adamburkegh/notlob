@@ -71,7 +71,7 @@ from pathlib import Path
 from typing import Sequence
 
 from notlob.bindings import (
-    ClaimToRun, LintResult, LintToolUnavailable, parse_source_map,
+    ClaimToRun, LintResult, ToolUnavailable, parse_source_map,
 )
 from notlob.bindings.python.assemble import assemble
 from notlob.graph import module_address
@@ -95,7 +95,7 @@ def lint_python(
     module docstring) -- otherwise only the module's own source is ever
     linted.
 
-    Raises ``LintToolUnavailable`` when ruff cannot be found (ruff is a
+    Raises ``ToolUnavailable`` when ruff cannot be found (ruff is a
     core notlob dependency, so this should not happen in a correct
     install).  Returns an empty list when the module produces no
     assembler output (nothing to check, so the tool is not needed).
@@ -194,11 +194,11 @@ def _run_ruff(
     is used by a claim in *claim_text*; an ``F821`` finding is dropped
     when the reported name is in *dep_names* (see module docstring).
 
-    Raises ``LintToolUnavailable`` if ruff is not importable.  Returns an
+    Raises ``ToolUnavailable`` if ruff is not importable.  Returns an
     empty list when ruff runs but produces no diagnostics.
     """
     if importlib.util.find_spec("ruff") is None:
-        raise LintToolUnavailable(
+        raise ToolUnavailable(
             "ruff not found. Install ruff (a core notlob dependency)."
         )
 
@@ -218,7 +218,7 @@ def _run_ruff(
             errors="replace",
         )
     except FileNotFoundError:
-        raise LintToolUnavailable(
+        raise ToolUnavailable(
             "ruff not found. Install ruff (a core notlob dependency)."
         )
 

@@ -510,7 +510,11 @@ and 10% yield 72% of the original — not 70%.
 ## Linting and checks
 
 Notlob enforces quality at two levels, both run automatically during
-`notlob test` (and `notlob build`).
+`notlob test` (and `notlob build`). Before either, code that does not
+compile is an error: where a binding's runner does not compile the code
+itself (TypeScript's `tsx` does not type-check), the binding compiles
+it first (`tsc`). A compile error is reported as `ERROR  <compile>`; the
+module runs no claims, fails `notlob test` and stops `notlob build`.
 
 **Linting** — each language binding may define a linter. When it does,
 that linter is part of the test contract: a lint finding fails
@@ -615,12 +619,13 @@ over several lines on one, joined by single spaces.
 go to stderr) and leaves the exit code unchanged; `text` is the default.
 (`--json` was this flag's old spelling, and is gone.)
 `notlob test --format json` prints
-`{version, summary, claims, lint}`, plus `checks` for a whole-project run.
+`{version, summary, claims, lint, compile}`, plus `checks` for a
+whole-project run.
 Each claim has `address`, `kind` (`EXAMPLE`, `PROPERTY`, `TEST` for a
 `~test`, `TEST_LINES` for a run of bare assertions), `status`, `source`
 (the assertion text), `file` (relative to the project root) and `line`,
-plus `left`/`right` on a failed equality; claims, lint findings and check
-findings are separate lists. The shape is specified by
+plus `left`/`right` on a failed equality; claims, lint findings, compile
+errors and check findings are separate lists. The shape is specified by
 `schema/test_result.json`, written beside this file by `notlob docs`, and
 `version` changes on a breaking change. `notlob check --format json` prints
 `{version, findings, counts}` (`schema/check_result.json`); a finding has
