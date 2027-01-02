@@ -10,12 +10,13 @@ from hypothesis import strategies as st
 from notlob.graph import Edge, EdgeKind, NameGraph, Node, NodeKind
 from notlob.check import (
     Finding, run_checks, has_errors,
-    check_imports, check_typos, check_conventions,
+    check_ambiguity, check_imports, check_typos, check_conventions,
     check_titles, check_references, check_style, check_quantifier,
     _levenshtein,
 )
 from notlob import from_tree, parse
 from notlob.project import build_package
+from notlob.bindings.python import kit as python_kit
 from notlob.bindings.python.symbols import extract_symbols, extract_calls
 
 
@@ -305,8 +306,8 @@ class TestRunChecks:
         checks_run = {f.check for f in findings}
         assert "typos" in checks_run
         assert set(counts) == {
-            "imports", "typos", "conventions", "titles", "references",
-            "style", "quantifier",
+            "imports", "ambiguity", "typos", "conventions", "titles",
+            "references", "style", "quantifier",
         }
 
     def test_filter_by_name(self):
@@ -583,6 +584,163 @@ class TestCheckImports:
 
     def _write(self, tmp_path, name, content):
         (tmp_path / name).write_text(content, encoding="utf-8")
+
+
+def _imports_findings(tmp_path, **modules: str) -> list[Finding]:
+    """The imports findings of a Python project ``#P`` of *modules*, each
+    a file name (without ``.lob``) and its text."""
+    (tmp_path / "binding.lob").write_text(
+        "#P\n\n---\n\n#Binding\n    ~language python\n", encoding="utf-8")
+    for name, text in modules.items():
+        (tmp_path / f"{name}.lob").write_text(text, encoding="utf-8")
+    return check_imports(build_package(
+        tmp_path, extract_symbols, call_extractor=extract_calls,
+        qualifier=python_kit.qualifier))
+
+
+_BOARD = "#Board\n\n    def height(): return 1\n"
+
+
+class TestAnImportNeedsItsListing:
+    """An import of a project module whose module does not list it is an
+    ``imports`` error that says to list the heading."""
+
+    def test_an_unlisted_import_in_references(self, tmp_path):
+        findings = _imports_findings(
+            tmp_path, board=_BOARD,
+            top="#Top\n\n    X = 1\n\n---\n\n#References\n"
+                "    import p.board as b\n")
+        assert [(f.addresses, f.severity, f.message) for f in findings] == [(
+            ("top#References#import#1", "board"), "error",
+            "unlisted import: Top imports Board without listing it; "
+            "list #Board in #References")]
+
+    def test_an_unlisted_import_in_code(self, tmp_path):
+        findings = _imports_findings(
+            tmp_path, board=_BOARD,
+            top="#Top\n\n    def f():\n        from p.board import height\n"
+                "        return height()\n")
+        assert [f.addresses for f in findings] == [("top#f", "board")]
+
+    def test_a_listed_import_is_no_finding(self, tmp_path):
+        findings = _imports_findings(
+            tmp_path, board=_BOARD,
+            top="#Top\n\n    X = 1\n\n---\n\n#References\n"
+                "    #Board\n    import p.board as b\n")
+        assert findings == []
+
+    def test_an_import_from_outside_the_project_is_no_finding(
+            self, tmp_path):
+        findings = _imports_findings(
+            tmp_path, board=_BOARD,
+            top="#Top\n\n    X = 1\n\n---\n\n#References\n"
+                "    import json\n")
+        assert findings == []
+
+    def test_an_unlisted_module_imported_twice_is_one_finding(
+            self, tmp_path):
+        findings = _imports_findings(
+            tmp_path, board=_BOARD,
+            top="#Top\n\n    X = 1\n\n---\n\n#References\n"
+                "    import p.board\n    from p.board import height\n")
+        assert len(findings) == 1
+
+
+# ── check_ambiguity ──────────────────────────────────────────
+
+def _ambiguity(tmp_path, **modules: str) -> list[Finding]:
+    """The ambiguity findings of a Python project of *modules*, each a
+    file name (without ``.lob``) and its text."""
+    (tmp_path / "binding.lob").write_text(
+        "#P\n\n---\n\n#Binding\n    ~language python\n", encoding="utf-8")
+    for name, text in modules.items():
+        (tmp_path / f"{name}.lob").write_text(text, encoding="utf-8")
+    return check_ambiguity(build_package(
+        tmp_path, extract_symbols, call_extractor=extract_calls))
+
+
+def _lists(*titles: str) -> str:
+    return "\n---\n\n#References\n" + "".join(
+        f"    #{title}\n" for title in titles)
+
+
+_BASE = "#Base\n\n    def parse(): return 'base'\n"
+_OTHER = "#Other\n\n    def parse(): return 'other'\n"
+
+
+class TestCheckAmbiguity:
+    def test_a_name_two_listed_modules_define(self, tmp_path):
+        findings = _ambiguity(
+            tmp_path, base=_BASE, other=_OTHER,
+            top="#Top\n\n    X = parse()\n" + _lists("Base", "Other"))
+        assert [(f.addresses, f.severity, f.message) for f in findings] == [
+            (("top", "base", "other"), "error",
+             "ambiguous name: Top uses parse, which Base and Other define;"
+             " qualify it with its module")]
+
+    def test_the_modules_own_name_shadows_a_listed_one(self, tmp_path):
+        # A module listed only to cite it does not constrain the
+        # lister's names (Adam, 2026-12-27).
+        assert _ambiguity(
+            tmp_path, base=_BASE,
+            top="#Top\n\n    def parse(): return 'top'\n\n"
+                "    X = parse()\n" + _lists("Base")) == []
+
+    def test_its_own_name_shadows_two_listed_ones(self, tmp_path):
+        assert _ambiguity(
+            tmp_path, base=_BASE, other=_OTHER,
+            top="#Top\n\n    def parse(): return 'top'\n\n"
+                "    X = parse()\n" + _lists("Base", "Other")) == []
+
+    def test_a_claims_use_counts(self, tmp_path):
+        findings = _ambiguity(
+            tmp_path, base=_BASE, other=_OTHER,
+            top="#Top\n\n~example\n    parse() == 'base'\n"
+                + _lists("Base", "Other"))
+        assert [f.addresses for f in findings] == [
+            ("top", "base", "other")]
+
+    def test_one_finding_for_a_name_used_often(self, tmp_path):
+        findings = _ambiguity(
+            tmp_path, base=_BASE, other=_OTHER,
+            top="#Top\n\n    X = parse()\n\n##More\n    Y = parse()\n"
+                "\n~example\n    parse() == 'base'\n"
+                + _lists("Base", "Other"))
+        assert len(findings) == 1
+
+    def test_a_definition_alone_is_not_a_use(self, tmp_path):
+        # The hijack of tests/test_module_namespaces.py: one namespace
+        # gives Base's use() Top's parse, but nothing here is ambiguous.
+        assert _ambiguity(
+            tmp_path,
+            base=_BASE + "\n    def use(): return parse()\n",
+            top="#Top\n\n    def parse(): return 'top'\n\n"
+                "~example\n    use() == 'base'\n" + _lists("Base")) == []
+
+    def test_one_listed_definition_is_not_ambiguous(self, tmp_path):
+        assert _ambiguity(
+            tmp_path, base=_BASE,
+            top="#Top\n\n    X = parse()\n" + _lists("Base")) == []
+
+    def test_a_module_not_listed_does_not_count(self, tmp_path):
+        assert _ambiguity(
+            tmp_path, base=_BASE, other=_OTHER,
+            top="#Top\n\n    X = parse()\n" + _lists("Base")) == []
+
+    def test_what_a_listed_module_lists_does_not_count(self, tmp_path):
+        assert _ambiguity(
+            tmp_path, base=_BASE,
+            middle="#Middle\n\n    def mid(): return parse()\n"
+                   + _lists("Base"),
+            top="#Top\n\n    def parse(): return 'top'\n\n"
+                "    X = parse() + mid()\n" + _lists("Middle")) == []
+
+    def test_a_parameter_is_not_a_use(self, tmp_path):
+        assert _ambiguity(
+            tmp_path, base=_BASE, other=_OTHER,
+            top="#Top\n\n    def apply(parse): return parse()\n\n"
+                "~example\n    apply(lambda: 1) == 1\n"
+                + _lists("Base", "Other")) == []
 
 
 # ── has_errors ───────────────────────────────────────────────

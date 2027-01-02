@@ -42,8 +42,8 @@ class Finding:
 #: imports this rather than keeping its own ``choices=`` list, which
 #: otherwise drifts the moment a check is added here and not there).
 CHECK_NAMES: tuple[str, ...] = (
-    "imports", "typos", "conventions", "titles", "references",
-    "style", "quantifier",
+    "imports", "ambiguity", "typos", "conventions", "titles",
+    "references", "style", "quantifier",
 )
 
 
@@ -58,6 +58,7 @@ def run_checks(
     """
     checkers: dict[str, object] = {
         "imports": lambda: check_imports(graph),
+        "ambiguity": lambda: check_ambiguity(graph),
         "typos": lambda: check_typos(graph),
         "conventions": lambda: check_conventions(graph),
         "titles": lambda: check_titles(graph),
@@ -546,15 +547,23 @@ def check_quantifier(graph: NameGraph) -> list[Finding]:
 # ── Check: imports ───────────────────────────────────────────
 
 def check_imports(graph: NameGraph) -> list[Finding]:
-    """Flag modules that import another module but make no use of it.
+    """Flag modules that import another module but make no use of it,
+    and code that imports a module of the project its module does not
+    list.
 
     "Use" means a ``USES`` edge (code call) or ``CITES`` edge (prose
     ``#Label`` mention) whose source is within the importing module's subtree
     and whose target is within the imported module's subtree.
 
-    Findings have ``severity="error"`` — unused imports block the build.
+    A use resolves only through the module's listings, except a path an
+    import names (see :func:`notlob.graph.add_uses_edges`), so a ``USES``
+    edge into a module not listed is an import of it. The listing is
+    required: the notlob module is primary, the import says only how
+    the code spells it.
+
+    Findings have ``severity="error"`` — they block the build.
     """
-    findings: list[Finding] = []
+    findings: list[Finding] = _unlisted_imports(graph)
 
     for mod_node in graph.nodes(kind=NodeKind.MODULE):
         mod_root = mod_node.address
@@ -578,3 +587,76 @@ def check_imports(graph: NameGraph) -> list[Finding]:
                 ))
 
     return findings
+
+
+def _unlisted_imports(graph: NameGraph) -> list[Finding]:
+    """An error for each module whose code imports a module of the
+    project it does not list, once for each such module."""
+    # user → imported → the first node that imports it
+    unlisted: dict[str, dict[str, str]] = {}
+    for edge in graph.edges(EdgeKind.USES):
+        user = graph.module_of(edge.source)
+        imported = graph.module_of(edge.target)
+        if user is None or imported is None or user == imported:
+            continue
+        if imported in {dep.address for dep in graph.imports_of(user)}:
+            continue
+        unlisted.setdefault(user, {}).setdefault(imported, edge.source)
+    findings: list[Finding] = []
+    for user, imports in unlisted.items():
+        for imported, source in imports.items():
+            user_name = graph.node(user).name
+            imported_name = graph.node(imported).name
+            findings.append(Finding(
+                check="imports",
+                message=(
+                    f"unlisted import: {user_name} imports "
+                    f"{imported_name} without listing it; list "
+                    f"#{imported_name} in #References"
+                ),
+                addresses=(source, imported),
+                severity="error",
+            ))
+    return findings
+
+
+# ── Check: ambiguity ─────────────────────────────────────────
+
+def check_ambiguity(graph: NameGraph) -> list[Finding]:
+    """Flag a bare name that a module uses and that more than one of the
+    modules it lists define in code, with no own name to shadow them
+    (:class:`notlob.graph.Scope`). It is ambiguous, as Haskell makes it,
+    where one namespace would let one definition silently win; the
+    author qualifies it. Such a use has a ``USES`` edge to each
+    definition, so the check counts the modules those edges reach.
+    """
+    # using module → name → the modules whose code its uses reach
+    reached: dict[str, dict[str, set[str]]] = {}
+    for edge in graph.edges(EdgeKind.USES):
+        target = graph.node(edge.target)
+        holder = graph.parent_of(edge.target)
+        user = graph.module_of(edge.source)
+        if (target is None or user is None or holder is None
+                or holder.kind != NodeKind.CODE):
+            continue
+        reached.setdefault(user, {}).setdefault(target.name, set()).add(
+            graph.module_of(edge.target))
+    findings: list[Finding] = []
+    for user, names_reached in reached.items():
+        scope = [user, *(dep.address for dep in graph.imports_of(user))]
+        for name, modules in names_reached.items():
+            if len(modules) < 2:
+                continue
+            definers = [m for m in scope if m in modules]
+            names = [graph.node(m).name for m in definers]
+            findings.append(Finding(
+                check="ambiguity",
+                message=(
+                    f"ambiguous name: {graph.node(user).name} uses "
+                    f"{name}, which {', '.join(names[:-1])} and "
+                    f"{names[-1]} define; qualify it with its module"
+                ),
+                addresses=tuple(dict.fromkeys([user, *definers])),
+                severity="error",
+            ))
+    return sorted(findings, key=lambda f: (f.addresses[0], f.message))

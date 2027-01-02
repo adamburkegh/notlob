@@ -9,12 +9,16 @@ collects them.
 
 from __future__ import annotations
 
+from dataclasses import dataclass, fields
 from pathlib import Path
+from typing import Callable
 
 from notlob import build, build_package, from_tree, parse
-from notlob.bindings import ClaimToRun
+from notlob.bindings import ClaimToRun, Loading
 from notlob.graph import claims_to_run, module_address
-from notlob.project import find_project_root, load_dependencies
+from notlob.project import (
+    find_project_root, load_dependencies, loading_for,
+)
 
 
 def claims_of(module, *kinds: str) -> list[ClaimToRun]:
@@ -43,27 +47,55 @@ def references_section(lines: list[str]):
     return section
 
 
+def _package_graph(root: Path, kit=None):
+    return build_package(
+        root, kit.extract_symbols if kit else None,
+        call_extractor=kit.extract_calls if kit else None,
+        qualifier=kit.qualifier if kit else None)
+
+
 def dependency_modules(module, root: Path, kit=None) -> list:
     """The modules whose code *module* needs, parsed and in load order,
     as a command works them out from the package graph of the project at
     *root* and hands them to a binding as ``deps``. Without a *kit* use
     cannot be told from the graph, and the address tree decides."""
-    graph = build_package(
-        root, kit.extract_symbols if kit else None,
-        call_extractor=kit.extract_calls if kit else None)
-    return load_dependencies(graph, module_address(module.title), root, kit)
+    return load_dependencies(_package_graph(root, kit),
+                             module_address(module.title), root, kit)
+
+
+@dataclass(frozen=True)
+class ProjectCall:
+    """A kit callable as a command calls it for one module."""
+    function: Callable
+    loading:  Loading
+
+
+def _for_project(function, kit, module, root: Path | None) -> ProjectCall:
+    """*function*, a callable of *kit*, as the kit a command inits for
+    the project at *root* has it (for the module's own graph, with no
+    project), with what the module loads from the project."""
+    graph = _package_graph(root, kit) if root else build(module)
+    loading = (loading_for(graph, module_address(module.title), root, kit)
+               if root else Loading())
+    name = next((f.name for f in fields(kit)
+                 if getattr(kit, f.name) is function), None)
+    project_kit = kit.init(graph)
+    return ProjectCall(
+        getattr(project_kit, name) if name else function, loading)
 
 
 def in_project(function, kit, *kinds: str):
     """*function*, a kit callable taking ``(module, claims, *, file_path,
-    deps, ...)``, as a callable taking ``(module, file_path=..., ...)``
-    that collects the claims of the given *kinds* from the module and the
-    dependencies from the project the file is in, as a command does."""
+    loading, ...)``, as a callable taking ``(module, file_path=...,
+    ...)`` that collects the claims of the given *kinds* from the
+    module, and what it loads from the project the file is in, as a
+    command does."""
     def call(module, *args, file_path=None, **kwargs):
         root = find_project_root(file_path) if file_path else None
-        deps = dependency_modules(module, root, kit) if root else []
-        return function(module, claims_of(module, *kinds), *args,
-                        file_path=file_path, deps=deps, **kwargs)
+        project = _for_project(function, kit, module, root)
+        return project.function(module, claims_of(module, *kinds), *args,
+                                file_path=file_path,
+                                loading=project.loading, **kwargs)
     call.__name__ = function.__name__
     call.__doc__ = function.__doc__
     return call
@@ -71,16 +103,37 @@ def in_project(function, kit, *kinds: str):
 
 def building(function, kit):
     """*function*, a kit ``build`` taking ``(module, claims, file_path, *,
-    deps)``, as a callable taking ``(module, file_path)`` that collects
-    the ``~run`` claims and the dependencies as a command does."""
+    loading)``, as a callable taking ``(module, file_path)`` that
+    collects the ``~run`` claims and what the module loads from its
+    project as a command does."""
     def call(module, file_path):
         root = find_project_root(file_path)
-        deps = dependency_modules(module, root, kit) if root else []
-        return function(module, claims_of(module, "RUN"), file_path,
-                        deps=deps)
+        project = _for_project(function, kit, module, root)
+        return project.function(module, claims_of(module, "RUN"),
+                                file_path, loading=project.loading)
     call.__name__ = function.__name__
     call.__doc__ = function.__doc__
     return call
+
+
+def linting(function, kit):
+    """*function*, a kit ``lint`` taking ``(module, claims, *, root,
+    loading)``, as a callable taking ``(module, root=None)`` that
+    collects every claim and what the module loads from the project at
+    *root* as a command does."""
+    def call(module, root: Path | None = None):
+        project = _for_project(function, kit, module, root)
+        return project.function(module, claims_of(module), root=root,
+                                loading=project.loading)
+    call.__name__ = function.__name__
+    call.__doc__ = function.__doc__
+    return call
+
+
+def built_text(files, address: str) -> str:
+    """The text of the file of *files*, a build, holding the code of the
+    module at *address*."""
+    return next(f.text for f in files if f.module == address)
 
 
 def collecting(function, *kinds: str):

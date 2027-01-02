@@ -194,6 +194,10 @@ roman/numerals#commutativity        ← property node
 roman/numerals#commutativity#prop   ← named function within
 ```
 
+Its names are in scope within the property alone: there they shadow a
+name the module's listings bring, and neither the module's own code nor
+a module that lists it reaches them (`notlob.graph.Scope`).
+
 An unnamed `~property` is a node too, addressed by position: its
 section's address, `property` and its ordinal within the section
 (`roman/numerals#Round-Trip#property#1`).
@@ -261,12 +265,16 @@ each other.
 `IMPORTS` edge from A to B. A *cites* B when A's prose mentions `#B`. A
 *needs* B when A lists B and the name-graph has a `USES` edge from a node
 in A's tree (its code, its claims, its tests) to a symbol that B's own
-code defines, less the names A's code defines itself. B's own code is
-what is written in its code blocks (body, subheadings, `#Appendix`), not
-a function one of its `~property` claims defines. The `USES` edges come
-from the binding's call extraction, so a name in a string or a comment
-does not count. notlob reads need from those edges; a binding does not
-decide it.
+code defines. B's own code is what is written in its code blocks (body,
+subheadings, `#Appendix`), not a function one of its `~property` claims
+defines. The `USES` edges come from the binding's call extraction, which
+reports only the names free in their scope (not a parameter or a local),
+so a name in a string or a comment does not count either; the graph then
+resolves each in A's scope: A's own name if A defines it, which shadows
+a listed one, otherwise the names of the modules A lists, where two
+definitions are ambiguous. So a module A lists only to cite it is not
+needed for a name A defines itself. notlob reads need from those
+edges; a binding does not decide it.
 
 1. **Citing needs listing.** A prose `#B` that names a module resolves
    only if A lists B. The scope of a citation is authored, never ambient:
@@ -286,13 +294,17 @@ decide it.
    A listing that A needs nothing from is a citation and loads nothing.
    `notlob test`, `run` and `build` load the same set: notlob works it
    out from the package graph and hands those modules to the binding,
-   which inlines them.
+   which writes each as a file of its own under the project package
+   (Python) or inlines them (TypeScript and Haskell, for now).
 4. **Visibility.** A may use only names from modules it lists. Lint
-   enforces it where the binding can.
+   enforces it where the binding can. A's own name shadows a listed
+   one. A bare name that more than one listed module defines, and A
+   does not, is ambiguous, as in Haskell; the graph's `ambiguity` check
+   finds a use of one from the `USES` edges, whatever the binding.
 5. **A cycle of need is an error.** It is reported with the cycle named
-   (`a -> b -> a`), wherever the modules sit in the address tree. Modules
-   are inlined into one namespace and run top to bottom, so no order
-   exists. A cycle of citations is not a cycle.
+   (`a -> b -> a`), wherever the modules sit in the address tree. Each
+   module's code runs after what it needs, so no order exists. A cycle
+   of citations is not a cycle.
 6. **When use cannot be determined**, because the binding's reference
    extraction is not complete, the address tree decides: a listing of a
    descendant is a citation, and any other listing is treated as a need.
@@ -636,10 +648,13 @@ binding's implementation is tied to a specific library.
   `ERROR <lint>`) rather than silently skipping — a missing checker is
   never reported as a pass.  Exit 1 on any failure or lint diagnostic.
   `--only lint|examples|props|tests` restricts which check types run.
-- `notlob build` — assemble a module (or all project modules) with
-  inlined deps and write artifacts to an output directory (default:
-  `dist/`).  Claims run first, module by module; the build stops at the
-  first module with a failed claim, but not on lint.  After assembly,
+- `notlob build` — write the files the binding builds of a module (or
+  of all project modules, each file once) to an output directory
+  (default: `dist/`): for Python, a file for each module under the
+  project package; for TypeScript and Haskell, one file per module with
+  what it needs inlined.  Claims run first, module by module; the
+  build stops at the first module with a failed claim, but not on
+  lint.  After assembly,
   runs the `~on-build` hook if declared in `binding.lob`.  The last line
   is the verdict (`BUILT ...` or `ERROR <build> ...`).  The primary
   entry point for browser-target languages.

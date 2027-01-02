@@ -128,6 +128,10 @@ section is one more name a listing brings, under the same rule:
 and `gutenberg.corpus.load_play` both reach a function. That matters
 more for sections than for symbols, since headings repeat across
 modules (`##Overview`, `##Examples`, a `##Setting` in every scene).
+Section names are ordinary words that parameters and locals share
+(`setting`, `examples`), so the namespaces slice that resolves uses
+through scope, a local shadowing a listed name, is what keeps those
+from being reported as ambiguous.
 
 ## Open
 
@@ -162,8 +166,10 @@ narrower view. Not needed for the first slices.
 
 ## Slices
 
-Each slice leaves the suite green and is useful alone. Module
-namespaces come first: slice 2 needs them.
+Each slice leaves the suite green and is useful alone. None starts
+until module namespaces are bedded down in every binding (Adam,
+2026-12-27): only slice 2 strictly needs them and slice 1 could go
+first, but interleaving the two would overcomplicate it.
 
 1. **The neutral path and its clash check.** The function in `graph.py`
    and clashes 1 to 3.

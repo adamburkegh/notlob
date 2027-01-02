@@ -1,8 +1,8 @@
 """Which modules a module's code needs, read from the package graph.
 
 A module A needs B when A lists B (an `IMPORTS` edge) and the code of A
-uses a name B's own code defines (a `USES` edge into a code block of B),
-less the names A defines itself. notlob works that out and hands the
+uses a name B's own code defines (a `USES` edge into a code block of B).
+notlob works that out and hands the
 modules to a binding, which loads nothing itself.
 """
 
@@ -17,6 +17,7 @@ import notlob.bindings.haskell as haskell_package
 import notlob.bindings.python as python_package
 import notlob.bindings.typescript as typescript_package
 from notlob import build_package
+from notlob.bindings import Loading
 from notlob.bindings.haskell import kit as haskell_kit
 from notlob.bindings.python import kit
 from notlob.bindings.typescript import kit as typescript_kit
@@ -180,9 +181,9 @@ class TestABindingLoadsNothingItself:
             found = [word for word in self.GONE if word in text]
             assert not found, f"{folder.name}/{name}: {found}"
 
-    def test_each_callable_is_handed_deps(self, package):
+    def test_each_runner_and_build_is_handed_its_loading(self, package):
         for function in (package.kit.run_examples, package.kit.run_tests,
                          package.kit.run_properties, package.kit.build):
-            parameter = inspect.signature(function).parameters["deps"]
-            assert parameter.default == ()
+            parameter = inspect.signature(function).parameters["loading"]
+            assert parameter.default == Loading()
             assert parameter.kind == inspect.Parameter.KEYWORD_ONLY

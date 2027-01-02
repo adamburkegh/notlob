@@ -15,6 +15,8 @@ from notlob import (
     module_address, named_address,
 )
 from notlob.graph import Node, add_uses_edges, add_cites_edges, enrich
+from notlob.project import build_package, load_order
+from notlob.bindings.python import kit as python_kit
 from notlob.bindings.python.symbols import extract_calls, extract_symbols
 
 
@@ -334,18 +336,73 @@ class TestAddUsesEdges:
         # add_uses_edges not called — no USES edges
         assert _uses_edges(g) == []
 
-    def test_cross_module_uses_edge(self):
-        mod_a = from_tree(parse("#A\n    def caller():\n        return callee()\n"))
-        mod_b = from_tree(parse("#B\n    def callee():\n        return 1\n"))
-        g = NameGraph()
-        for mod in (mod_a, mod_b):
-            sub = build(mod)
-            enrich(sub, mod, extract_symbols)
-            g.merge(sub)
-        add_uses_edges(g, extract_calls)
-        uses = _uses_edges(g)
-        assert any(e["source"] == "a#caller" and e["target"] == "b#callee"
-                   for e in uses)
+    def _project(self, tmp_path, **modules: str) -> NameGraph:
+        (tmp_path / "binding.lob").write_text(
+            "#P\n\n---\n\n#Binding\n    ~language python\n")
+        for name, text in modules.items():
+            (tmp_path / f"{name}.lob").write_text(text)
+        return build_package(
+            tmp_path, extract_symbols, call_extractor=extract_calls)
+
+    _A = "#A\n    def caller():\n        return callee()\n"
+    _B = "#B\n    def callee():\n        return 1\n"
+    _LISTS_B = "\n---\n\n#References\n    #B\n"
+
+    def test_cross_module_uses_edge(self, tmp_path):
+        g = self._project(tmp_path, a=self._A + self._LISTS_B, b=self._B)
+        assert ("a#caller", "b#callee") in {
+            (e["source"], e["target"]) for e in _uses_edges(g)}
+
+    def test_a_module_not_listed_is_not_in_scope(self, tmp_path):
+        g = self._project(tmp_path, a=self._A, b=self._B)
+        assert _uses_edges(g) == []
+
+    def test_a_parameter_is_not_a_use(self, tmp_path):
+        g = self._project(
+            tmp_path, b=self._B,
+            a="#A\n    def apply(callee):\n        return callee()\n"
+              + self._LISTS_B)
+        assert _uses_edges(g) == []
+
+    def test_the_modules_own_name_shadows_a_listed_one(self, tmp_path):
+        g = self._project(
+            tmp_path, b=self._B,
+            a=self._A + "\n    def callee():\n        return 2\n"
+              + self._LISTS_B)
+        assert {e["target"] for e in _uses_edges(g)
+                if e["source"] == "a#caller"} == {"a#callee"}
+
+    def test_an_ambiguous_use_has_an_edge_to_each(self, tmp_path):
+        g = self._project(
+            tmp_path, b=self._B,
+            c="#C\n    def callee():\n        return 3\n",
+            a=self._A + "\n---\n\n#References\n    #B\n    #C\n")
+        assert {e["target"] for e in _uses_edges(g)
+                if e["source"] == "a#caller"} == {"b#callee", "c#callee"}
+
+    # A ~property whose body defines its own callee.
+    _PROPERTY = ("\n~property p\n    def callee():\n        return 2\n\n"
+                 "    @given()\n    def _():\n        assert callee() == 2\n")
+
+    def test_a_propertys_name_does_not_shadow_in_the_module(self, tmp_path):
+        g = self._project(
+            tmp_path, b=self._B,
+            a=self._A + self._PROPERTY + self._LISTS_B)
+        assert {e["target"] for e in _uses_edges(g)
+                if e["source"] == "a#caller"} == {"b#callee"}
+
+    def test_a_propertys_name_shadows_in_the_property(self, tmp_path):
+        g = self._project(
+            tmp_path, b=self._B,
+            a=self._A + self._PROPERTY + self._LISTS_B)
+        assert {e["target"] for e in _uses_edges(g)
+                if e["source"] == "a#p"} == {"a#p#callee"}
+
+    def test_a_listed_propertys_name_is_not_reached(self, tmp_path):
+        g = self._project(
+            tmp_path, b="#B\n" + self._PROPERTY, a=self._A + self._LISTS_B)
+        assert {e["target"] for e in _uses_edges(g)
+                if e["source"] == "a#caller"} == set()
 
     def test_uses_edge_has_start_line(self):
         # caller starts on line 2 (#M is line 1), callee() call is line 3
@@ -383,6 +440,195 @@ class TestAddUsesEdges:
             if e["source"] == "m#caller" and e["target"] == "m#callee"
         )
         assert edge["lines"] == [3, 4]
+
+
+class TestQualifiedUses:
+    """A qualified use (``p.gutenberg.corpus.load_play``, under the
+    project ``#P``) resolves to the symbol of the listed module its path
+    names, the longest path among its names, unless the module's own
+    name shadows it."""
+
+    _CORPUS = "#Gutenberg Corpus\n    def load_play():\n        return 1\n"
+    _PACKAGE = "#Gutenberg\n    def load_play():\n        return 2\n"
+
+    def _project(self, tmp_path, heading: str = "P", **files: str
+                 ) -> NameGraph:
+        (tmp_path / "binding.lob").write_text(
+            f"#{heading}\n\n---\n\n#Binding\n    ~language python\n")
+        for path, text in files.items():
+            file = tmp_path / f"{path.replace('__', '/')}.lob"
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(text)
+        return build_package(
+            tmp_path, extract_symbols, call_extractor=extract_calls,
+            qualifier=python_kit.qualifier)
+
+    def _targets(self, g: NameGraph, source: str) -> set[str]:
+        return {e["target"] for e in _uses_edges(g) if e["source"] == source}
+
+    def _user(self, body: str, *listed: str) -> str:
+        refs = "".join(f"    #{title}\n" for title in listed)
+        return (f"#Reader\n    def read():\n        return {body}\n"
+                f"\n---\n\n#References\n{refs}")
+
+    def test_a_qualified_use_reaches_the_module_it_names(self, tmp_path):
+        g = self._project(
+            tmp_path, gutenberg__corpus=self._CORPUS,
+            reader=self._user("p.gutenberg.corpus.load_play()",
+                              "Gutenberg Corpus"))
+        assert self._targets(g, "reader#read") == {
+            "gutenberg/corpus#load_play"}
+
+    def test_the_package_is_spelt_from_the_whole_heading(self, tmp_path):
+        g = self._project(
+            tmp_path, heading="Notlob Vids",
+            gutenberg__corpus=self._CORPUS,
+            reader=self._user("notlob_vids.gutenberg.corpus.load_play()",
+                              "Gutenberg Corpus"))
+        assert self._targets(g, "reader#read") == {
+            "gutenberg/corpus#load_play"}
+
+    def test_a_path_without_the_package_is_not_qualified(self, tmp_path):
+        g = self._project(
+            tmp_path, gutenberg__corpus=self._CORPUS,
+            reader=self._user("gutenberg.corpus.load_play()",
+                              "Gutenberg Corpus"))
+        assert self._targets(g, "reader#read") == set()
+
+    def test_the_longest_listed_path_wins(self, tmp_path):
+        g = self._project(
+            tmp_path, gutenberg__corpus=self._CORPUS,
+            gutenberg=self._PACKAGE,
+            reader=self._user("p.gutenberg.corpus.load_play()",
+                              "Gutenberg", "Gutenberg Corpus"))
+        assert self._targets(g, "reader#read") == {
+            "gutenberg/corpus#load_play"}
+
+    def test_qualifying_resolves_what_bare_would_make_ambiguous(
+            self, tmp_path):
+        g = self._project(
+            tmp_path, gutenberg__corpus=self._CORPUS,
+            gutenberg=self._PACKAGE,
+            reader=self._user("p.gutenberg.load_play()",
+                              "Gutenberg", "Gutenberg Corpus"))
+        assert self._targets(g, "reader#read") == {"gutenberg#load_play"}
+
+    def test_a_module_that_is_not_listed_is_not_reached(self, tmp_path):
+        g = self._project(
+            tmp_path, gutenberg__corpus=self._CORPUS,
+            reader=self._user("p.gutenberg.corpus.load_play()"))
+        assert self._targets(g, "reader#read") == set()
+
+    def test_a_name_the_module_does_not_define_names_the_module(
+            self, tmp_path):
+        # A name a re-export brings, which the graph cannot see.
+        g = self._project(
+            tmp_path, gutenberg__corpus=self._CORPUS,
+            reader=self._user("p.gutenberg.corpus.DataFrame()",
+                              "Gutenberg Corpus"))
+        assert self._targets(g, "reader#read") == {"gutenberg/corpus"}
+        assert load_order(g, "reader", python_kit) == ["gutenberg/corpus"]
+
+    def test_the_module_itself_used_as_a_value_names_it(self, tmp_path):
+        g = self._project(
+            tmp_path, gutenberg__corpus=self._CORPUS,
+            reader=self._user("vars(p.gutenberg.corpus)",
+                              "Gutenberg Corpus"))
+        assert self._targets(g, "reader#read") == {"gutenberg/corpus"}
+
+    def test_the_modules_own_name_shadows_the_path(self, tmp_path):
+        g = self._project(
+            tmp_path, gutenberg__corpus=self._CORPUS,
+            reader=self._user("p.gutenberg.corpus.load_play()",
+                              "Gutenberg Corpus")
+            .replace("#Reader\n", "#Reader\n    p = None\n"))
+        assert self._targets(g, "reader#read") == {"reader#p"}
+
+    def test_a_qualified_use_makes_its_listing_needed(self, tmp_path):
+        g = self._project(
+            tmp_path, gutenberg__corpus=self._CORPUS,
+            reader=self._user("p.gutenberg.corpus.load_play()",
+                              "Gutenberg Corpus"))
+        assert load_order(g, "reader", python_kit) == ["gutenberg/corpus"]
+
+    def test_without_a_qualifier_a_use_resolves_by_its_name(self, tmp_path):
+        (tmp_path / "binding.lob").write_text(
+            "#P\n\n---\n\n#Binding\n    ~language python\n")
+        (tmp_path / "gutenberg").mkdir()
+        (tmp_path / "gutenberg" / "corpus.lob").write_text(self._CORPUS)
+        (tmp_path / "reader.lob").write_text(self._user(
+            "p.gutenberg.corpus.load_play()", "Gutenberg Corpus"))
+        g = build_package(
+            tmp_path, extract_symbols, call_extractor=extract_calls)
+        assert self._targets(g, "reader#read") == set()
+
+
+class TestImportLines:
+    """An import line of ``#References`` has a ``USES`` edge to the
+    project module or symbol each path it names resolves to, listed or
+    not; the names it binds are the binding's, so a use through an alias
+    resolves to nothing."""
+
+    _project = TestQualifiedUses._project
+    _targets = TestQualifiedUses._targets
+    _CORPUS = TestQualifiedUses._CORPUS
+
+    def _reader(self, imports: str, *listed: str, body: str = "1") -> str:
+        refs = "".join(f"    #{title}\n" for title in listed)
+        return (f"#Reader\n    def read():\n        return {body}\n"
+                f"\n---\n\n#References\n{refs}    {imports}\n")
+
+    _IMPORT = "reader#References#import#1"
+
+    def test_an_import_reaches_the_module(self, tmp_path):
+        g = self._project(
+            tmp_path, gutenberg__corpus=self._CORPUS,
+            reader=self._reader("import p.gutenberg.corpus as c",
+                                "Gutenberg Corpus"))
+        assert {(e["source"], e["target"]) for e in _uses_edges(g)} == {
+            (self._IMPORT, "gutenberg/corpus")}
+
+    def test_a_name_from_a_module_reaches_its_symbol(self, tmp_path):
+        g = self._project(
+            tmp_path, gutenberg__corpus=self._CORPUS,
+            reader=self._reader("from p.gutenberg.corpus import load_play",
+                                "Gutenberg Corpus"))
+        assert self._targets(g, self._IMPORT) == {
+            "gutenberg/corpus#load_play"}
+
+    def test_an_import_makes_its_listing_needed(self, tmp_path):
+        # The shadowing case: the import binds nothing the code uses.
+        g = self._project(
+            tmp_path, gutenberg__corpus=self._CORPUS,
+            reader=self._reader("import p.gutenberg.corpus",
+                                "Gutenberg Corpus"))
+        assert load_order(g, "reader", python_kit) == ["gutenberg/corpus"]
+
+    def test_an_unlisted_import_reaches_the_module(self, tmp_path):
+        g = self._project(
+            tmp_path, gutenberg__corpus=self._CORPUS,
+            reader=self._reader("import p.gutenberg.corpus"))
+        assert self._targets(g, self._IMPORT) == {"gutenberg/corpus"}
+
+    def test_an_unlisted_import_loads_nothing(self, tmp_path):
+        g = self._project(
+            tmp_path, gutenberg__corpus=self._CORPUS,
+            reader=self._reader("import p.gutenberg.corpus"))
+        assert load_order(g, "reader", python_kit) == []
+
+    def test_a_use_through_an_alias_resolves_to_nothing(self, tmp_path):
+        g = self._project(
+            tmp_path, gutenberg__corpus=self._CORPUS,
+            reader=self._reader("import p.gutenberg.corpus as c",
+                                "Gutenberg Corpus", body="c.load_play()"))
+        assert self._targets(g, "reader#read") == set()
+
+    def test_an_import_from_outside_the_project_reaches_nothing(
+            self, tmp_path):
+        g = self._project(
+            tmp_path, gutenberg__corpus=self._CORPUS,
+            reader=self._reader("import json", "Gutenberg Corpus"))
+        assert self._targets(g, self._IMPORT) == set()
 
 
 class TestUsesLines:

@@ -31,9 +31,11 @@ add `USES` edges in the name-graph.
 
 Fidelity ceiling: operator sections, point-free compositions, and
 qualified names contribute only their leaf (e.g. `Data.List.sort` →
-`sort`).  Locally-bound names introduced by `let`/`where` may appear
-as false positives if they happen to match another top-level symbol —
-graph resolution drops them when no matching address exists.
+`sort`).  Parameters and names bound by `let`/`where` are not told from
+module-level ones, so one named like a top-level symbol of the module
+or a listed module is a use of it: it can make a listing needed, and,
+where two listed modules define the name, an `[ambiguity]` error. The
+graph drops a name nothing in the module's scope defines.
 
 ## Property & unit testing
 

@@ -28,8 +28,8 @@ import sys
 import tempfile
 from functools import lru_cache
 from importlib.metadata import entry_points
-from pathlib import Path
-from typing import NamedTuple
+from pathlib import Path, PurePosixPath
+from typing import NamedTuple, Sequence
 
 from notlob import (
     build, enrich, from_tree, parse_file, validate_refs,
@@ -38,10 +38,13 @@ from notlob import (
 from notlob.bindings import (
     ClaimResult, CompileError, LintResult, Status, ToolUnavailable,
 )
-from notlob.bindings.python.runner import _resolve_python_interpreter
-from notlob.bindings import ClaimToRun
+from notlob.bindings.python.runner import (
+    _resolve_python_interpreter, _write_files,
+)
+from notlob.bindings import ClaimToRun, Loading, SourceFile
 from notlob.graph import (
-    NameGraph, Node, claims_to_run, module_address, sigil_of,
+    NameGraph, Node, claims_to_run, module_address, package_address,
+    sigil_of,
 )
 from notlob.model import BindingSection
 from notlob.project import (
@@ -51,7 +54,7 @@ from notlob.project import (
     build_package,
     file_graph,
     find_project_root,
-    load_dependencies,
+    loading_for,
     parse_project,
 )
 from notlob.view import (
@@ -342,25 +345,38 @@ def _package_graph(root: Path, binding: dict | None):
     collisions: list = []
     graph = build_package(
         root, extract_symbols, call_extractor=kit.extract_calls,
-        collisions=collisions, split_imports=kit.split_imports)
+        collisions=collisions, split_imports=kit.split_imports,
+        qualifier=kit.qualifier)
     return graph, collisions
 
 
-def _dependencies(graph, module, root: Path | None, kit):
-    """``(deps, error)`` for a command that runs, tests or builds
-    *module*: the modules whose code it needs, parsed and in load order,
-    to hand to the binding (see :func:`notlob.project.load_order`). Worked
-    out once, from *graph*. There is nothing to load without a project
+def _loading(graph, module, root: Path | None, kit):
+    """``(loading, error)`` for a command that runs, tests or builds
+    *module*: what it runs with from the rest of its project, to hand to
+    the binding (see :func:`notlob.project.loading_for`). Worked out
+    once, from *graph*. There is nothing to load without a project
     *root*. *error* is the ``ERROR  <imports>`` line when the modules'
     code needs each other in a cycle, and then the module's claims do
-    not run."""
-    if root is None or graph is None:
-        return [], None
+    not run, or when the binding cannot name one of them in its language
+    under the project's package (``kit.qualifier``)."""
+    if graph is None or root is None:
+        return Loading(), None
     try:
-        return load_dependencies(
-            graph, module_address(module.title), root, kit), None
+        loading = loading_for(
+            graph, module_address(module.title), root, kit)
     except LobRefCycleError as exc:
-        return [], f"ERROR  <imports>  {exc}"
+        return Loading(), f"ERROR  <imports>  {exc}"
+    package = package_address(graph)
+    if kit.qualifier is not None and loading.deps:
+        heading = graph.node(package).name if package else None
+        for dep in loading.deps:
+            address = module_address(dep.module.title)
+            if package is None or kit.qualifier(package, address) is None:
+                return Loading(), (f"ERROR  <imports>  {address} cannot "
+                                   f"be imported: the binding's language "
+                                   f"cannot name a module at that address "
+                                   f"in the project #{heading}")
+    return loading, None
 
 
 # ── Commands ──────────────────────────────────────────────────
@@ -522,11 +538,13 @@ def cmd_run(
         return 1
     claims = claims_to_run(graph, module_address(module.title))
 
-    py_kit, _ = _get_binding_kit(language)
-    deps, deps_err = _dependencies(graph, module, root, py_kit)
+    base_kit, _ = _get_binding_kit(language)
+    py_kit = base_kit.init(graph)
+    loading, deps_err = _loading(graph, module, root, py_kit)
     if deps_err:
         print(deps_err, file=sys.stderr)
         return 1
+    deps = loading.deps
 
     if language == "haskell":
         keep_dir = _resolve_keep_dir(keep_generated_src, binding, root)
@@ -544,11 +562,13 @@ def cmd_run(
         return 1
 
     try:
-        source = py_kit.build(module, claims, path, deps=deps)
+        files = py_kit.build(module, claims, path, loading=loading)
     except Exception as exc:
         print(f"ERROR  <assembly>  {exc}", file=sys.stderr)
         return 1
-    if not source:
+    address = module_address(module.title)
+    own = next((f for f in files if f.module == address), None)
+    if own is None:
         print("ERROR  <run>  nothing to run — module contains no code",
               file=sys.stderr)
         return 1
@@ -561,15 +581,26 @@ def cmd_run(
 
     tmpdir = tempfile.mkdtemp()
     try:
-        tmp_path = Path(tmpdir) / f"{path.stem}.py"
-        tmp_path.write_text(source, encoding="utf-8")
+        _write_files(Path(tmpdir), files)
+        # The module's file runs as ``__main__`` from a script at the top
+        # of the directory, which Python puts first on ``sys.path``, so
+        # the root package imports as it does in a test run. A module
+        # that is a package's ``__init__.py`` cannot run by ``-m``.
+        target = str(Path(tmpdir, own.path))
+        script = Path(tmpdir) / "_run.py"
+        script.write_text(
+            "import runpy\nimport sys\n\n"
+            f"sys.argv[0] = {target!r}\n"
+            f"runpy.run_path({target!r}, run_name='__main__')\n",
+            encoding="utf-8")
         # PYTHONIOENCODING forces the child interpreter's own stdout to
         # UTF-8 -- without it, a module printing non-ASCII content
         # (e.g. from a Unicode heading title) crashes inside the child
         # on Windows, where the default is the console codepage.
         child_env = dict(os.environ, PYTHONIOENCODING="utf-8")
+        child_env.pop("PYTHONSAFEPATH", None)
         proc = subprocess.run(
-            [interpreter, str(tmp_path), *(args or [])],
+            [interpreter, str(script), *(args or [])],
             capture_output=True, text=True,
             encoding="utf-8", errors="replace",
             env=child_env,
@@ -656,13 +687,14 @@ def _test_module(
         except AddressCollisionError as exc:
             collision = exc
 
-    deps: list = []
+    loading = Loading()
     if collision is not None:
         doc_errors.append(f"ERROR  <names>  {collision}")
     else:
+        kit = kit.init(ref_graph)
         for ref_err in validate_refs(ref_graph, module):
             doc_errors.append(f"ERROR  <refs>  {ref_err}")
-        deps, deps_err = _dependencies(ref_graph, module, root, kit)
+        loading, deps_err = _loading(ref_graph, module, root, kit)
         if deps_err:
             doc_errors.append(deps_err)
 
@@ -700,7 +732,8 @@ def _test_module(
     lint_results: list[LintResult] = []
     if run_lint and kit.lint is not None:
         try:
-            lint_results = kit.lint(module, claims, root=root)
+            lint_results = kit.lint(module, claims, root=root,
+                                    loading=loading)
         except ToolUnavailable as exc:
             # The binding declares a linter but its tool is missing.
             # Fail loudly rather than silently skip — a missing checker
@@ -716,18 +749,18 @@ def _test_module(
     if run_examples:
         kinded += [("EXAMPLE", r) for r in kit.run_examples(
             module, _of("EXAMPLE"), file_path=path, root=root,
-            keep_dir=keep_dir, deps=deps,
+            keep_dir=keep_dir, loading=loading,
         )]
     if run_props:
         kinded += [("PROPERTY", r) for r in kit.run_properties(
             module, _of("PROPERTY"), binding=binding, file_path=path,
-            root=root, keep_dir=keep_dir, deps=deps,
+            root=root, keep_dir=keep_dir, loading=loading,
         )]
     if run_tests_:
         tests = _of("TEST", "TEST_LINES")
         ran = kit.run_tests(
             module, tests, binding=binding, file_path=path,
-            root=root, keep_dir=keep_dir, deps=deps,
+            root=root, keep_dir=keep_dir, loading=loading,
         )
         test_kind = {c.address: c.kind for c in tests}
         kinded += [(test_kind[r.address], r) for r in ran]
@@ -873,7 +906,7 @@ def _run_check_advisory(
         try:
             graph = build_package(
                 root, extract_symbols, call_extractor=kit.extract_calls,
-                split_imports=kit.split_imports)
+                split_imports=kit.split_imports, qualifier=kit.qualifier)
         except AddressCollisionError as exc:
             print(f"ERROR  <names>  {exc}", file=sys.stderr)
             return True
@@ -1081,24 +1114,29 @@ def _build_header(
 
 class Built(NamedTuple):
     """What building one module came to."""
-    path:     Path | None  # the artifact; None when none was written
+    files:    tuple[SourceFile, ...]  # its build, not yet written
+    module:   str | None   # its address; None when it did not parse
     is_entry: bool         # the module has a ``~run``
     failed:   bool         # False for a module with no code to build
+
+    def own_file(self) -> SourceFile | None:
+        """The file that holds the module's own code."""
+        return next((f for f in self.files if f.module == self.module),
+                    None)
 
 
 def _build_one(
     path:       Path,
     kit,
-    output_dir: Path,
     graph:      NameGraph | None = None,
     collisions: list | None      = None,
 ) -> Built:
-    """Build a single module and write the artifact to *output_dir*.
+    """Build a single module: the files the binding makes of it, to be
+    written by the caller (:func:`_write_built`).
 
-    A module is an entry point when it has a ``~run``. Prints
-    ``BUILD  <out_path>`` on success, or an ERROR line on failure. A
-    module with no code writes nothing and has not failed, and a module
-    whose names collide is not built.
+    A module is an entry point when it has a ``~run``. Prints an ERROR
+    line on failure. A module with no code has no files and has not
+    failed, and a module whose names collide is not built.
 
     *graph* is the package graph of the project the module is in, with
     the *collisions* found building it (see :func:`_package_graph`);
@@ -1108,7 +1146,8 @@ def _build_one(
         module = from_tree(parse_file(path))
     except Exception as exc:
         print(f"ERROR  <parse>  {exc}", file=sys.stderr)
-        return Built(None, False, True)
+        return Built((), None, False, True)
+    address = module_address(module.title)
 
     collision = _collision_of(path, collisions)
     if graph is None:
@@ -1119,31 +1158,43 @@ def _build_one(
             collision = exc
     if collision is not None:
         print(f"ERROR  <names>  {collision}", file=sys.stderr)
-        return Built(None, False, True)
+        return Built((), address, False, True)
 
-    runs = [c for c in claims_to_run(graph, module_address(module.title))
-            if c.kind == "RUN"]
-    deps, deps_err = _dependencies(
+    runs = [c for c in claims_to_run(graph, address) if c.kind == "RUN"]
+    kit = kit.init(graph)
+    loading, deps_err = _loading(
         graph, module, find_project_root(path), kit)
     if deps_err:
         print(deps_err, file=sys.stderr)
-        return Built(None, False, True)
+        return Built((), address, False, True)
     try:
-        source = kit.build(module, runs, path, deps=deps)
+        files = kit.build(module, runs, path, loading=loading)
     except Exception as exc:
         print(f"ERROR  <build>  {exc}", file=sys.stderr)
-        return Built(None, False, True)
-    if not source:
-        return Built(None, False, False)
+        return Built((), address, False, True)
+    return Built(tuple(files), address, bool(runs) and bool(files), False)
 
-    mod_addr = module_address(module.title)
-    header   = _build_header(kit.comment_prefix, mod_addr, path.name)
-    slug     = mod_addr.replace("/", "_")
-    out_path = output_dir / f"{slug}.{kit.extension}"
-    output_dir.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(header + "\n" + source, encoding="utf-8")
-    print(f"BUILD  {out_path}")
-    return Built(out_path, bool(runs), False)
+
+def _write_built(
+    files: Sequence[SourceFile], kit, output_dir: Path,
+) -> list[Path]:
+    """Write *files* under *output_dir*, each holding a module's code
+    under a header naming that module, and return their paths. Prints
+    ``BUILD  <path>`` for each."""
+    written: list[Path] = []
+    for file in files:
+        out_path = output_dir / file.path
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        text = file.text
+        if file.module is not None:
+            source_name = f"{PurePosixPath(file.module).name}.lob"
+            text = (_build_header(kit.comment_prefix, file.module,
+                                  source_name)
+                    + "\n" + text)
+        out_path.write_text(text, encoding="utf-8")
+        print(f"BUILD  {out_path}")
+        written.append(out_path)
+    return written
 
 
 #: Version of the ``~on-build`` manifest (``notlob/schema/build_manifest.json``).
@@ -1342,9 +1393,8 @@ def cmd_build(
     ``~on-build <script>``, that script is invoked with a JSON manifest
     describing the artifacts and any ``~external`` files.
 
-    The output filename is ``<slug>.<ext>`` where *slug* is the module
-    address with ``/`` replaced by ``_`` and *ext* is the language
-    extension from the binding kit (e.g. ``hs``, ``py``, ``ts``).
+    The files are the binding's (``kit.build``). A whole-project build
+    writes each file once.
 
     ``~run`` claim bodies are included in build artifacts (unlike
     ``notlob test``, which excludes them).  ``~run`` is the program
@@ -1378,17 +1428,19 @@ def cmd_build(
                 return _claims_failed(file)
             if tally.lint:
                 linted[file] = tally.lint
-        built = _build_one(path, kit, output_dir, graph, collisions)
+        built = _build_one(path, kit, graph, collisions)
         if built.failed:
             return _not_built([file])
-        if built.path is None:
+        own = built.own_file()
+        if own is None:
             # Asked for this one module, and there is nothing in it to build.
             return _build_verdict_error(
                 f"ERROR  <build>  no code to build in {path}")
-        entry_points = [built.path] if built.is_entry else []
-        _run_build_hook(binding, root, [built.path], output_dir,
+        artifacts = _write_built(built.files, kit, output_dir)
+        entry_points = [output_dir / own.path] if built.is_entry else []
+        _run_build_hook(binding, root, artifacts, output_dir,
                         entry_points=entry_points)
-        return _built([built.path], output_dir, linted)
+        return _built(artifacts, output_dir, linted)
 
     root, binding = _require_root()
     if root is None:
@@ -1426,22 +1478,29 @@ def cmd_build(
     if _run_check_advisory(root, binding, graph, collisions):
         return _build_aborted("<check>  semantic check errors")
 
-    artifacts:    list[Path] = []
+    # A module's file is written once, as its own build makes it: a
+    # module that needs it builds it too, without its ``~run``.
+    files:        dict[PurePosixPath, SourceFile] = {}
     entry_points: list[Path] = []
     failed:       list[str]  = []
     for lob_path in sorted(root.glob("**/*.lob")):
         if lob_path.name == "binding.lob":
             continue
-        built = _build_one(lob_path, kit, output_dir, graph, collisions)
+        built = _build_one(lob_path, kit, graph, collisions)
         if built.failed:
             failed.append(_project_relative(str(lob_path), root))
-        elif built.path is not None:
-            artifacts.append(built.path)
-            if built.is_entry:
-                entry_points.append(built.path)
+            continue
+        own = built.own_file()
+        for file in built.files:
+            if file is own or file.path not in files:
+                files[file.path] = file
+        if built.is_entry and own is not None:
+            entry_points.append(output_dir / own.path)
     if failed:
         # The hook is not run on a partial build: it may deploy.
         return _not_built(failed)
+    artifacts = _write_built(
+        [files[path] for path in sorted(files)], kit, output_dir)
     _run_build_hook(binding, root, artifacts, output_dir,
                     entry_points=entry_points)
     return _built(artifacts, output_dir, linted)
@@ -1510,7 +1569,7 @@ def cmd_graph(
         try:
             graph = build_package(
                 root, extract_symbols, call_extractor=kit.extract_calls,
-                split_imports=kit.split_imports)
+                split_imports=kit.split_imports, qualifier=kit.qualifier)
         except AddressCollisionError as exc:
             print(f"ERROR  <names>  {exc}", file=sys.stderr)
             return 1
@@ -1522,7 +1581,7 @@ def cmd_graph(
             graph = file_graph(
                 _project_relative(str(path), None), extract_symbols,
                 call_extractor=kit.extract_calls,
-                split_imports=kit.split_imports)
+                split_imports=kit.split_imports, qualifier=kit.qualifier)
         except AddressCollisionError as exc:
             print(f"ERROR  <names>  {exc}", file=sys.stderr)
             return 1
@@ -1573,7 +1632,7 @@ def _require_graph(
     try:
         return build_package(
             root, extract_symbols, call_extractor=kit.extract_calls,
-            split_imports=kit.split_imports)
+            split_imports=kit.split_imports, qualifier=kit.qualifier)
     except AddressCollisionError as exc:
         if raise_on_collision:
             raise

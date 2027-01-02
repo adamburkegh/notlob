@@ -15,7 +15,8 @@ Usage::
     source = kit.assemble(module)
     claims = claims_to_run(graph, module_address(module.title))
     examples = [c for c in claims if c.kind == "EXAMPLE"]
-    results = kit.run_examples(module, examples, file_path=path, deps=deps)
+    results = kit.init(package_graph).run_examples(
+        module, examples, file_path=path, loading=loading)
 """
 
 from __future__ import annotations
@@ -25,9 +26,15 @@ import signal
 import textwrap
 from dataclasses import dataclass
 from enum import Enum, auto
-from typing import Any, Callable, Generator, NamedTuple, Sequence
+from pathlib import Path, PurePosixPath
+from typing import (
+    TYPE_CHECKING, Any, Callable, Generator, NamedTuple, Sequence,
+)
 
 from ..model import CodeBlock, ImportLine, Module
+
+if TYPE_CHECKING:
+    from ..graph import NameGraph
 
 
 # ── What a binding is handed to run ──────────────────────────
@@ -66,6 +73,93 @@ class ClaimToRun:
     sigil_line: int | None
     name:       str | None = None
     mode:       str | None = None
+
+
+@dataclass(frozen=True)
+class Listing:
+    """What a needed listing brings the module that lists it.
+
+    address  The listed module.
+    names    What arrives bare (:meth:`notlob.graph.Scope.bare`).
+    """
+    address: str
+    names:   tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ModuleToLoad:
+    """A module whose code another needs, for a binding to load.
+
+    module    The module, parsed.
+    lob_path  The ``.lob`` file it is written in, when known.
+    listings  What each of its needed listings brings it, in the order
+              they are listed. A listing made only to cite is not here.
+    """
+    module:   Module
+    lob_path: Path | None
+    listings: tuple[Listing, ...]
+
+
+@dataclass(frozen=True)
+class Loading:
+    """What a module runs with from the rest of its project, worked out
+    once from the package graph (``notlob.project.loading_for``). Empty
+    for a module in no project, which loads nothing.
+
+    deps      The modules whose code the module's code needs, and what
+              those need, dependencies first, each once.
+    listings  What each of the module's own needed listings brings it,
+              in the order they are listed.
+    """
+    deps:     tuple[ModuleToLoad, ...] = ()
+    listings: tuple[Listing, ...]      = ()
+
+
+@dataclass(frozen=True)
+class SourceFile:
+    """A file a binding writes for the modules it loads or builds.
+
+    path    Where it goes, relative to the directory the files are
+            written in.
+    text    What it holds.
+    module  The address of the module whose code it holds; None for a
+            file that holds none, such as a Python package's empty
+            ``__init__.py``.
+    """
+    path:   PurePosixPath
+    text:   str
+    module: str | None = None
+
+
+def modules_of(deps: Sequence[ModuleToLoad]) -> list[Module]:
+    """The modules of *deps*, for a binding that inlines them."""
+    return [dep.module for dep in deps]
+
+
+def inlined_build(
+    build: Callable[..., str], extension: str,
+) -> Callable[..., list[SourceFile]]:
+    """A kit's ``build`` for a binding that inlines what a module needs
+    into one file: *build* takes ``(module, claims, file_path, *, deps)``
+    and returns the file's text, which is written at the module's slug
+    (``roman/numerals`` is ``roman_numerals.<extension>``)."""
+    def built(
+        module:    Module,
+        claims:    Sequence[ClaimToRun],
+        file_path: Path | None = None,
+        *,
+        loading:   Loading = Loading(),
+    ) -> list[SourceFile]:
+        from ..graph import module_address
+        source = build(module, claims, file_path, deps=loading.deps)
+        if not source:
+            return []
+        address = module_address(module.title)
+        slug = address.replace("/", "_")
+        return [SourceFile(PurePosixPath(f"{slug}.{extension}"), source,
+                           address)]
+    built.__doc__ = build.__doc__
+    return built
 
 
 # ── Claim result types ────────────────────────────────────────
@@ -219,55 +313,123 @@ def reconcile(
     return got
 
 
-# ── Symbol info ───────────────────────────────────────────────
+# ── What a binding cuts from the source ──────────────────────
+#
+# A line in notlob is a line of the .lob file. An extractor never sees
+# the file, so what it returns numbers lines relative to what it was
+# given, 1-based, and says so in the field's name; the graph turns them
+# into file lines.
+
+@dataclass(frozen=True)
+class SourceSlice:
+    """A piece of a .lob file cut by a rule other than the grammar's,
+    such as the bound language's: an import statement, a symbol's text.
+
+    text        The text, dedented.
+    first_line  The line of the file its first line is on, None when it
+                is not known.
+    """
+    text:       str
+    first_line: int | None
+
+    @property
+    def last_line(self) -> int | None:
+        """The line of the file its last line is on."""
+        return (None if self.first_line is None
+                else self.first_line + self.text.count("\n"))
+
+    def file_line(self, relative_line: int) -> int | None:
+        """The line of the file that line *relative_line* of the text is
+        on."""
+        return (None if self.first_line is None
+                else self.first_line + relative_line - 1)
+
 
 @dataclass
 class SymbolInfo:
     """A symbol extracted from a code block.
 
-    name        The top-level defined name (function, class, variable).
-    source      The dedented source text for that definition, or None
-                when the extractor cannot supply a precise slice.
-    first_line  The first line of the definition, 1-based within the
-                lines the extractor was given; None when not supplied.
-    last_line   Its last non-blank line, in the same terms.
+    name                 The top-level defined name (function, class,
+                         variable).
+    source               The dedented source text for that definition,
+                         or None when the extractor cannot supply a
+                         precise slice.
+    first_relative_line  The first line of the definition, relative to
+                         the lines the extractor was given; None when
+                         not supplied.
+    last_relative_line   Its last non-blank line, in the same terms.
 
     A binding that leaves the lines unset still works: the graph keeps
     *source* on the symbol's node, as it has no lines to read it by.
     """
-    name:       str
-    source:     str | None = None
-    first_line: int | None = None
-    last_line:  int | None = None
+    name:                str
+    source:              str | None = None
+    first_relative_line: int | None = None
+    last_relative_line:  int | None = None
 
 
 #: Callable that maps indented code lines to SymbolInfo objects.
 Extractor = Callable[[Sequence[str]], list[SymbolInfo]]
 
+
+@dataclass(frozen=True, order=True)
+class NameUse:
+    """A name some code refers to, on one line of it.
+
+    name           The name as the code writes it.
+    relative_line  The line it is on, relative to the text the extractor
+                   was given.
+    attributes     The attributes taken of it in turn, as a qualified
+                   use takes them: ``("corpus", "load_play")`` for
+                   ``gutenberg.corpus.load_play``. Empty for a bare use,
+                   and for a binding that does not report them.
+    imported       True for a path an import statement names, which
+                   the name and attributes spell
+                   (``from notlob_vids.board import height`` is
+                   ``notlob_vids`` with ``("board", "height")``).
+    """
+    name:          str
+    relative_line: int
+    attributes:    tuple[str, ...] = ()
+    imported:      bool            = False
+
+
 #: Callable that returns statically visible symbol references from source text.
 #: Takes dedented source text (a single definition or whole block); returns
-#: (name, source_line) pairs where source_line is 1-indexed within the text.
+#: a NameUse for every line a name is used on, once for each line and
+#: run of attributes taken of it, and one for each path an import names.
 #: Builtins and stdlib names should be excluded where detectable.
 #: Returns an empty list when static analysis is not possible.
-CallExtractor = Callable[[str], list[tuple[str, int]]]
+CallExtractor = Callable[[str], list[NameUse]]
+
+#: Callable that spells a module's address, under its project's package,
+#: as the language's code names it: the names a qualified use takes in
+#: turn. The package is the address of the project's ``binding.lob``
+#: heading (:func:`notlob.graph.package_address`), and the binding spells
+#: it in its own convention: in Python, ``("notlob/vids",
+#: "board")`` is ``("notlob_vids", "board")``. None where the language
+#: cannot name the package or the address.
+Qualifier = Callable[[str, str], tuple[str, ...] | None]
+
+#: Callable that makes the kit for one project from a binding's kit and
+#: the project's package graph (see ``BindingKit.init_project``).
+ProjectInit = Callable[["BindingKit", "NameGraph"], "BindingKit"]
 
 #: Callable that assembles a Module into one executable string.
 Assembler = Callable[[Module], str]
 
 #: Callable that splits the import lines of ``#References`` (the lines that
 #: list no module, blank ones included) into statements: where one ends is
-#: the bound language's rule. Gives each statement's text, dedented, and
-#: the line of the file its first line is on.
-ImportSplitter = Callable[
-    [Sequence[ImportLine]], list[tuple[str, int | None]]]
+#: the bound language's rule. Gives each statement as a SourceSlice.
+ImportSplitter = Callable[[Sequence[ImportLine]], list[SourceSlice]]
 
 
 def default_split_imports(
     lines: Sequence[ImportLine],
-) -> list[tuple[str, int | None]]:
+) -> list[SourceSlice]:
     """One statement for each non-blank line: what a binding that does not
     say where a statement ends gets."""
-    return [(line.text.strip(), line.line) for line in lines
+    return [SourceSlice(line.text.strip(), line.line) for line in lines
             if line.text.strip()]
 
 
@@ -296,22 +458,24 @@ class BindingKit:
     Fields
     ------
     extract_symbols  Symbol extraction: code lines → names.
-    extract_calls    Call extraction: source text → (name, line) pairs,
-                     one for every line a name is used on.
+    extract_calls    Call extraction: source text → a NameUse for every
+                     line a name is used on, and for every path an
+                     import names (``#References``' import lines are
+                     read with it too).
                      Returns statically visible references only; dynamic
                      calls (eval, getattr, method dispatch) are invisible
                      by design.  ``None`` when the binding does not
                      implement static call analysis.
     assemble         Code assembly: Module → executable string.
     run_examples     (module, claims, *, file_path=None, root=None,
-                     deps=()) -> list[ClaimResult]
+                     loading=Loading()) -> list[ClaimResult]
     run_properties   (module, claims, *, file_path=None, root=None,
-                     deps=()) -> list[ClaimResult]
+                     loading=Loading()) -> list[ClaimResult]
     run_tests        (module, claims, *, file_path=None, root=None,
-                     deps=()) -> list[ClaimResult]
-    lint             (module, claims, *, root=None) -> list[LintResult],
-                     or None when the binding does not support static
-                     analysis.
+                     loading=Loading()) -> list[ClaimResult]
+    lint             (module, claims, *, root=None, loading=Loading())
+                     -> list[LintResult], or None when the binding does
+                     not support static analysis.
     compile          (module, claims, *, root=None)
                      -> list[CompileError], the language's own check that
                      the code compiles, for a binding whose runner skips
@@ -323,9 +487,13 @@ class BindingKit:
                      ``"hs"``, ``"ts"``).
     comment_prefix   Location-comment prefix used in assembled/build
                      output (e.g. ``"#"``, ``"--"``, ``"//"``).
-    build            (module, claims, file_path=None, *, deps=())
-                     -> str, the assembly used by ``notlob build``, or
-                     None when the binding doesn't support it.
+    build            (module, claims, file_path=None, *,
+                     loading=Loading()) -> list[SourceFile], the files of
+                     the module's build, used by ``notlob build`` and
+                     ``notlob run``: its own and, for a binding that
+                     writes a file per module, those of the modules it
+                     needs. Empty when the module has no code. None when
+                     the binding doesn't support it.
     complete_references
                      True when ``extract_calls`` reports every name the
                      code refers to (not only calls), outside strings and
@@ -335,12 +503,26 @@ class BindingKit:
                      loaded.  False (the default) means use cannot be
                      determined, and every listing except one of a
                      descendant module is loaded.
-    split_imports    (lines) -> list[(text, first_line)]: the import
+    split_imports    (lines) -> list[SourceSlice]: the import
                      statements in the lines of ``#References`` that list
                      no module (see :data:`ImportSplitter`), by the
                      language's own rule for where a statement ends. The
                      default is one statement for each non-blank line, so
                      a binding that does not say keeps working.
+    qualifier        (package, address) -> the names that spell it in
+                     code (see :data:`Qualifier`), for resolving a
+                     qualified use such as
+                     ``notlob_vids.board.height``. None when
+                     the binding has no qualified access yet: a use is
+                     then resolved by its name alone.
+    init_project     (kit, graph) -> BindingKit (see :data:`ProjectInit`):
+                     the kit for one project, for a binding that needs to
+                     know something of the whole project, worked out from
+                     its package graph. notlob calls it through
+                     :meth:`init` before running, testing, linting or
+                     building a module, and uses the kit it returns. None
+                     when the binding needs nothing of the project beyond
+                     what each call is handed.
 
     ``claims`` is a list of :class:`ClaimToRun`: the claims and tests of
     *module* that notlob found, which the binding runs. notlob collects
@@ -359,13 +541,15 @@ class BindingKit:
     in the project reads it (TypeScript's ``node_modules``), and the
     others accept it.
 
-    ``deps`` is a sequence of :class:`~notlob.model.Module`: the modules
-    whose code *module*'s code needs, and what those need, dependencies
-    first, each once. notlob works that out from the package graph
-    (``notlob.project.load_order``) and parses them; ``run_examples``,
-    ``run_properties``, ``run_tests`` and ``build`` inline them before
-    the module's own code and load nothing themselves. It is empty when
-    there is no project to load from.
+    ``loading`` is a :class:`Loading`: what *module* runs with from the
+    rest of its project. notlob works it out from the package graph
+    (``notlob.project.loading_for``); ``run_examples``,
+    ``run_properties``, ``run_tests`` and ``build`` load its modules and
+    load nothing else themselves. A binding that imports writes a file
+    for each of its ``deps`` and imports the module's ``listings``; one
+    that inlines reads only ``deps``. ``lint`` is given it too, to lint
+    the module's file as it runs. It is empty when there is no project
+    to load from.
 
     Runner, lint and compile callables are typed as Callable[..., list]
     to avoid a circular import; element types are ClaimResult,
@@ -381,9 +565,19 @@ class BindingKit:
     extract_calls:   CallExtractor       | None = None
     extension:       str                        = "py"
     comment_prefix:  str                        = "#"
-    build:           Callable[..., str]  | None = None
+    build:           Callable[..., list] | None = None
     complete_references: bool                   = False
     split_imports:   ImportSplitter             = default_split_imports
+    qualifier:       Qualifier           | None = None
+    init_project:    ProjectInit         | None = None
+
+    def init(self, graph: NameGraph) -> BindingKit:
+        """The kit to use for the project whose package graph is *graph*
+        (the module's own graph, for a file in no project): what
+        ``init_project`` makes of this kit, or this kit unchanged."""
+        if self.init_project is None:
+            return self
+        return self.init_project(self, graph)
 
 
 # ── Lint result type ──────────────────────────────────────────

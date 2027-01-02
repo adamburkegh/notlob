@@ -66,7 +66,8 @@ from pathlib import Path
 from typing import Sequence
 
 from notlob.bindings import (
-    ClaimResult, ClaimToRun, Status, Submitted, reconcile,
+    ClaimResult, ClaimToRun, Loading, Status, Submitted, modules_of,
+    reconcile,
 )
 from notlob.model import Module
 from notlob.bindings.haskell.assemble import _merge_modules
@@ -484,15 +485,15 @@ def run_examples(
     file_path: Path | None = None,
     root: Path | None = None,
     keep_dir: Path | None = None,
-    deps: Sequence[Module] = (),
+    loading: Loading = Loading(),
 ) -> list[ClaimResult]:
     """Run the ~example *claims* of *module* and return results.
 
     Builds a single runghc harness containing all their assertions,
     executes it, and returns one ClaimResult per assertion line.
 
-    *deps*, the modules whose code *module* needs (dependencies first),
-    are inlined into the harness.
+    The modules of *loading* whose code *module* needs (dependencies
+    first) are inlined into the harness.
 
     If *keep_dir* is set the harness source is written there as
     ``_examples.hs`` before execution.
@@ -501,7 +502,8 @@ def run_examples(
     if not assertions:
         return []
 
-    harness     = _build_examples_harness(module, assertions, list(deps))
+    harness     = _build_examples_harness(
+        module, assertions, modules_of(loading.deps))
     keep_path   = (keep_dir / "_examples.hs") if keep_dir else None
     stdout, stderr, rc = _run_harness(harness, keep_path=keep_path)
     return _parse_output(stdout, stderr, rc, assertions, file_path)
@@ -515,7 +517,7 @@ def run_tests(
     file_path: Path | None = None,
     root: Path | None = None,
     keep_dir: Path | None = None,
-    deps: Sequence[Module] = (),
+    loading: Loading = Loading(),
 ) -> list[ClaimResult]:
     """Run the tests in *claims*, the #Tests assertions of *module*, and
     return results.
@@ -532,7 +534,8 @@ def run_tests(
     if not assertions:
         return []
 
-    harness     = _build_examples_harness(module, assertions, list(deps))
+    harness     = _build_examples_harness(
+        module, assertions, modules_of(loading.deps))
     keep_path   = (keep_dir / "_tests.hs") if keep_dir else None
     stdout, stderr, rc = _run_harness(harness, keep_path=keep_path)
     return _parse_output(stdout, stderr, rc, assertions, file_path)
@@ -546,7 +549,7 @@ def run_properties(
     file_path: Path | None = None,
     root: Path | None = None,
     keep_dir: Path | None = None,
-    deps: Sequence[Module] = (),
+    loading: Loading = Loading(),
 ) -> list[ClaimResult]:
     """Run the ~property *claims* of *module* and return results.
 
@@ -560,7 +563,7 @@ def run_properties(
     If *keep_dir* is set each property harness is written there as
     ``_prop_<name>.hs`` before execution.
     """
-    dep_modules = list(deps)
+    dep_modules = modules_of(loading.deps)
     results: list[ClaimResult] = []
 
     for claim in claims:

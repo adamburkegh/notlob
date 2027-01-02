@@ -6,7 +6,8 @@ Assembles the TypeScript ``BindingKit`` from its submodules and exposes
 Usage::
 
     from notlob.bindings.typescript import kit
-    results = kit.run_examples(module, examples, root=root, deps=deps)
+    results = kit.run_examples(module, examples, root=root,
+                               loading=loading)
 
 where *examples* are the ``~example`` claims notlob collected from the
 module's graph (``notlob.graph.claims_to_run``).
@@ -29,7 +30,9 @@ no lint.  See ``typecheck.py``.
 from pathlib import Path
 from typing import Sequence
 
-from notlob.bindings import BindingKit, ClaimToRun, run_bodies
+from notlob.bindings import (
+    BindingKit, ClaimToRun, ModuleToLoad, inlined_build, run_bodies,
+)
 from notlob.bindings.typescript.assemble import assemble
 from notlob.bindings.typescript.typecheck import typecheck_typescript
 from notlob.bindings.typescript.runner import (
@@ -47,7 +50,7 @@ def build_typescript(
     claims: Sequence[ClaimToRun],
     file_path: Path | None = None,
     *,
-    deps: Sequence[Module] = (),
+    deps: Sequence[ModuleToLoad] = (),
 ) -> str:
     """Assemble *module* with inlined deps into one TypeScript source string.
 
@@ -123,7 +126,7 @@ kit = BindingKit(
     compile=typecheck_typescript,
     extension='ts',
     comment_prefix='//',
-    build=build_typescript,
+    build=inlined_build(build_typescript, 'ts'),
     split_imports=split_imports,
 )
 

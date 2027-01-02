@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from kitcalls import dependency_modules
+from notlob.bindings import Listing
 from notlob.project import (
     find_project_root,
     resolve_module_path,
@@ -105,8 +106,8 @@ class TestLoadDependencyModules:
     it (it was three private loops, two of them direct-only)."""
 
     def _titles(self, tmp_path, name):
-        mods = dependency_modules(_load(tmp_path, name), tmp_path)
-        return [m.title for m in mods]
+        deps = dependency_modules(_load(tmp_path, name), tmp_path)
+        return [dep.module.title for dep in deps]
 
     def test_returns_parsed_modules_not_addresses(self, tmp_path):
         from notlob.model import Module
@@ -114,9 +115,17 @@ class TestLoadDependencyModules:
         _write(tmp_path, "util.lob", "#Util\n\n    x = 1\n")
         _write(tmp_path, "main.lob",
                "#Main\n\n    y = 2\n---\n\n#References\n    #Util\n")
-        mods = dependency_modules(_load(tmp_path, "main.lob"), tmp_path)
-        assert all(isinstance(m, Module) for m in mods)
-        assert [m.title for m in mods] == ["Util"]
+        deps = dependency_modules(_load(tmp_path, "main.lob"), tmp_path)
+        assert all(isinstance(dep.module, Module) for dep in deps)
+        assert [dep.module.title for dep in deps] == ["Util"]
+
+    def test_each_comes_with_its_lob_file(self, tmp_path):
+        _binding(tmp_path)
+        _write(tmp_path, "util.lob", "#Util\n\n    x = 1\n")
+        _write(tmp_path, "main.lob",
+               "#Main\n\n    y = x\n---\n\n#References\n    #Util\n")
+        (dep,) = dependency_modules(_load(tmp_path, "main.lob"), tmp_path)
+        assert dep.lob_path == tmp_path / "util.lob"
 
     def test_follows_references_of_references(self, tmp_path):
         _binding(tmp_path)
@@ -199,3 +208,93 @@ class TestLoadDependencyModules:
         _write(tmp_path, "main.lob",
                "#Main\n\n    y = 2\n---\n\n#References\n    #Util\n")
         assert "Main" not in self._titles(tmp_path, "main.lob")
+
+
+class TestListings:
+    """What each needed listing brings a module: the names the listed
+    module's code defines, less the lister's own and less those two of
+    its listings define. A citation brings nothing."""
+
+    def _project(self, tmp_path, **modules: str):
+        from notlob.bindings.python import kit
+        from notlob.project import build_package
+        _binding(tmp_path)
+        for name, text in modules.items():
+            _write(tmp_path, f"{name}.lob", text)
+        return build_package(
+            tmp_path, kit.extract_symbols, call_extractor=kit.extract_calls,
+            qualifier=kit.qualifier)
+
+    def _listings(self, tmp_path, address, **modules: str):
+        from notlob.bindings.python import kit
+        from notlob.project import listings_of
+        graph = self._project(tmp_path, **modules)
+        return {listing.address: listing.names
+                for listing in listings_of(graph, address, kit)}
+
+    _LIB = "#Lib\n\n    def parse():\n        return 1\n\n    _hidden = 2\n"
+    _REFS = "\n---\n\n#References\n"
+
+    def test_a_listing_brings_every_name_its_code_defines(self, tmp_path):
+        assert self._listings(
+            tmp_path, "user", lib=self._LIB,
+            user="#User\n\n    y = parse()\n" + self._REFS + "    #Lib\n",
+        ) == {"lib": ("_hidden", "parse")}
+
+    def test_the_listers_own_name_is_left_out(self, tmp_path):
+        assert self._listings(
+            tmp_path, "user", lib=self._LIB,
+            user=("#User\n\n    _hidden = 3\n    y = parse()\n"
+                  + self._REFS + "    #Lib\n"),
+        ) == {"lib": ("parse",)}
+
+    def test_a_name_two_listings_define_is_left_out(self, tmp_path):
+        assert self._listings(
+            tmp_path, "user", lib=self._LIB,
+            other="#Other\n\n    def parse():\n        return 3\n",
+            user=("#User\n\n    y = _hidden\n"
+                  + self._REFS + "    #Lib\n    #Other\n"),
+        ) == {"lib": ("_hidden",)}
+
+    def test_a_propertys_name_does_not_keep_a_listing_out(self, tmp_path):
+        """The lister's ~property defines ``parse`` for itself alone, so
+        the code's ``parse`` is still Lib's."""
+        assert self._listings(
+            tmp_path, "user", lib=self._LIB,
+            user=("#User\n\n    y = parse()\n\n~property p\n"
+                  "    def parse():\n        return 2\n\n"
+                  "    @given()\n    def _():\n        assert parse() == 2\n"
+                  + self._REFS + "    #Lib\n"),
+        ) == {"lib": ("_hidden", "parse")}
+
+    def test_a_citation_brings_nothing(self, tmp_path):
+        assert self._listings(
+            tmp_path, "user", lib=self._LIB,
+            user="#User\n\n    y = 1\n" + self._REFS + "    #Lib\n",
+        ) == {}
+
+    def test_a_dependency_comes_with_its_own_listings(self, tmp_path):
+        from notlob.bindings.python import kit
+        from notlob.project import load_dependencies
+        graph = self._project(
+            tmp_path, lib=self._LIB,
+            mid="#Mid\n\n    def go():\n        return parse()\n"
+                + self._REFS + "    #Lib\n",
+            top="#Top\n\n    y = go()\n" + self._REFS + "    #Mid\n")
+        deps = load_dependencies(graph, "top", tmp_path, kit)
+        assert [(dep.module.title, dep.listings) for dep in deps] == [
+            ("Lib", ()),
+            ("Mid", (Listing("lib", ("_hidden", "parse")),)),
+        ]
+
+    def test_loading_holds_the_deps_and_own_listings(self, tmp_path):
+        from notlob.bindings.python import kit
+        from notlob.project import loading_for
+        graph = self._project(
+            tmp_path, lib=self._LIB,
+            mid="#Mid\n\n    def go():\n        return parse()\n"
+                + self._REFS + "    #Lib\n",
+            top="#Top\n\n    y = go()\n" + self._REFS + "    #Mid\n")
+        loading = loading_for(graph, "top", tmp_path, kit)
+        assert [dep.module.title for dep in loading.deps] == ["Lib", "Mid"]
+        assert loading.listings == (Listing("mid", ("go",)),)

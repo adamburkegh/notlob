@@ -43,7 +43,7 @@ import re
 import textwrap
 from typing import Sequence
 
-from notlob.bindings import SymbolInfo
+from notlob.bindings import NameUse, SourceSlice, SymbolInfo
 from notlob.model import ImportLine
 
 
@@ -159,8 +159,9 @@ def extract_symbols(lines: Sequence[str]) -> list[SymbolInfo]:
     into a single entry.  Multiple pattern-matching equations for the
     same function are also merged.  Indented continuation lines
     (where-clauses, guards, multi-line type signatures) are folded into
-    the ``source`` field of their enclosing definition.  ``first_line``
-    and ``last_line`` are the definition's lines within *lines*; they are
+    the ``source`` field of their enclosing definition.
+    ``first_relative_line`` and ``last_relative_line`` are the
+    definition's lines within *lines*; they are
     contiguous, since a blank line ends a definition, so a name defined
     again after a blank line is a second entry of the same name.
 
@@ -184,8 +185,8 @@ def extract_symbols(lines: Sequence[str]) -> list[SymbolInfo]:
             result.append(SymbolInfo(
                 name=cur_name,
                 source="\n".join(cur_lines),
-                first_line=cur_first,
-                last_line=cur_first + len(cur_lines) - 1,
+                first_relative_line=cur_first,
+                last_relative_line=cur_first + len(cur_lines) - 1,
             ))
 
     for number, raw in enumerate(source_lines, 1):
@@ -227,52 +228,56 @@ def extract_symbols(lines: Sequence[str]) -> list[SymbolInfo]:
     return result
 
 
-def extract_calls(source: str) -> list[tuple[str, int]]:
-    """Return (name, line) pairs for identifiers referenced in *source* but not defined there.
+def extract_calls(source: str) -> list[NameUse]:
+    """Return the uses of identifiers referenced in *source* but not
+    defined there.
 
     Scans for all lowercase Haskell identifiers, subtracts names defined
     at the top level of the block and Haskell keywords.  Qualified names
     (e.g. ``Data.List.sort``) contribute only the leaf (``sort``).
-    *line* is 1-indexed within *source*; a name has a pair for every line
-    it is on, once for each line.
+    A name has a use for every line it is on, once for each line.
     Local variables and type variables are included in the output; the
     graph resolution step filters to only addresses that exist.
 
-    >>> "numerals" in [n for n, _ in extract_calls("toRoman 0 = \\\"\\\"\\ntoRoman n = snd h ++ toRoman (n - fst h)\\n  where h = head (filter ((<=n) . fst) numerals)")]
+    >>> "numerals" in [use.name for use in extract_calls("toRoman 0 = \\\"\\\"\\ntoRoman n = snd h ++ toRoman (n - fst h)\\n  where h = head (filter ((<=n) . fst) numerals)")]
     True
-    >>> "toRoman" in [n for n, _ in extract_calls("toRoman 0 = \\\"\\\"\\ntoRoman n = snd h")]
+    >>> "toRoman" in [use.name for use in extract_calls("toRoman 0 = \\\"\\\"\\ntoRoman n = snd h")]
     False
     """
     defined = {info.name for info in extract_symbols(source.splitlines())}
     exclude = defined | _HASKELL_KEYWORDS
-    found: set[tuple[str, int]] = set()
+    found: set[NameUse] = set()
     for m in re.finditer(r'\b([a-z_][A-Za-z0-9_\']*)\b', source):
         name = m.group(1)
         if name not in exclude:
-            found.add((name, source.count('\n', 0, m.start()) + 1))
+            found.add(NameUse(
+                name=name,
+                relative_line=source.count('\n', 0, m.start()) + 1))
     return sorted(found)
 
 
 def split_imports(
     lines: Sequence[ImportLine],
-) -> list[tuple[str, int | None]]:
+) -> list[SourceSlice]:
     """Split the import lines of ``#References`` into Haskell statements.
 
     Layout decides: a line starts a statement when it is not indented
     (once the whole block is dedented), and an indented line continues the
-    statement above it. Each comes with its text, dedented, and the line
-    its first line is on.
+    statement above it.
     """
     rows = textwrap.dedent("\n".join(line.text for line in lines)).split("\n")
-    statements: list[list] = []
+    statements: list[SourceSlice] = []
     pending: list[str] = []
     for row, line in zip(rows, lines):
         if not row.strip():
             pending.append("")
         elif row[0] in " \t" and statements:
-            statements[-1][0].extend(pending + [row])
+            last = statements[-1]
+            statements[-1] = SourceSlice(
+                "\n".join([last.text, *pending, row]), last.first_line)
             pending = []
         else:
-            statements.append([[row], line.line])
+            statements.append(SourceSlice(row, line.line))
             pending = []
-    return [("\n".join(rows_).rstrip(), first) for rows_, first in statements]
+    return [SourceSlice(statement.text.rstrip(), statement.first_line)
+            for statement in statements]

@@ -332,7 +332,12 @@ conversation with that one. It does three separate things:
 - **Citing.** A prose `#Name` that names a module resolves only if the
   module is listed. Siblings list each other to cite one another.
 - **Using.** A module may use only names from modules it lists. The
-  Python linter reports a name from an unlisted module as undefined.
+  Python linter reports a name from an unlisted module as undefined. A
+  name the module defines itself shadows a listed module's name, so
+  listing a module only to cite it constrains nothing. A bare name that
+  more than one listed module defines, and the module itself does not,
+  is ambiguous, as in Haskell: using it is an `[ambiguity]` error naming
+  them all. A parameter or a local shadows them all, as in Python.
 - **Loading.** A module runs with the code of the modules it *needs*: those
   it lists whose names its code uses (calls, references, in the body or in
   its claims; a name inside a string or comment does not count), and what
@@ -353,7 +358,9 @@ Cycles made of citations are fine.
 
 A listing you neither use in code nor mention in prose is an `[imports]`
 error. A module is not loaded just because it is listed, so do not list
-one in the hope of running its top-level code; use it. Where a binding
+one in the hope of running its top-level code: use it, or import it in
+`#References` as well (`import notlob_vids.pandas_fixes`), which needs
+it whether or not the code uses its names. Where a binding
 cannot tell what a module uses, the address tree decides: a listing of a
 descendant is a citation and any other listing is loaded. Anything else a
 lob-ref does or does not bring into scope depends on the binding; see
@@ -428,6 +435,33 @@ nested project's modules. There is no ignore mechanism yet.
 **One namespace per module** — a subheading and a symbol in the same
 module cannot share a name. The collision is reported as an error naming
 both lines.
+
+**The project package** — every module is under one package, named by
+the heading of `binding.lob` (a file in no project is its own package,
+named by its own heading). Below it a module's path follows its address.
+Code can name a listed module in full through the package, as well as
+use the names it brings bare; a name two listed modules define must be
+named in full. Each binding spells the package in its own language's
+convention: Python's for `#Notlob Vids` is `notlob_vids`, so
+`notlob_vids.board.height()`. Python writes each module as a file of
+its own; the other bindings still inline what a module needs into one
+file. See [Toolchains](#toolchains).
+
+Shorter forms are the language's own imports, written in `#References`
+beside the listing:
+
+```
+#References
+    #Board
+    import notlob_vids.board as board
+```
+
+The listing is required: an import of a project module that the
+importing module does not list is an `[imports]` error saying which
+heading to list. The listing names the module; the import says only
+how the code spells it. What names an import binds is the binding's
+business, not the graph's, so `notlob graph` shows the import reaching
+`#Board` but not each use of `board.height()`.
 
 ---
 
@@ -525,11 +559,12 @@ skipping the check — a missing checker is never reported as a pass. A
 binding may also declare no linter at all, which is fine.
 
 **Semantic checks** (`notlob check`) — analyse the name-graph for
-consistency. One is an error; the rest are advisory nudges:
+consistency. Two are errors; the rest are advisory nudges:
 
 | Check         | Severity  | Flags                                            |
 |---------------|-----------|--------------------------------------------------|
 | `imports`     | error     | a module imports another but uses none of its symbols |
+| `ambiguity`   | error     | a bare name used that more than one listed module defines, and the module itself does not |
 | `typos`       | advisory  | near-duplicate symbol names (likely misspellings), not a numbered series (`thing1`, `thing2`) |
 | `conventions` | advisory  | inconsistent verb prefixes for one concept (`get_` vs `fetch_`) |
 | `titles`      | advisory  | near-duplicate module / subheading titles         |

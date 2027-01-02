@@ -33,7 +33,10 @@ is unavailable without running `tsc`, so they are excluded by design.
 Higher-order calls through variables and dynamic dispatch are also
 invisible.  The ceiling is real but bounded: bare function calls —
 the dominant call form in functional-style TypeScript — are reliably
-captured.
+captured.  Scope is not: a parameter or a local function called like
+a top-level symbol of the module or a listed module is a use of it, so
+where two listed modules define that name it is an `[ambiguity]` error.
+Asking the compiler API instead is for the TypeScript namespaces slice.
 
 ## Compiling
 

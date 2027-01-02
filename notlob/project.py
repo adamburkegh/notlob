@@ -23,7 +23,9 @@ from .graph import (
     module_address,
     add_cites_edges, add_source, add_uses_edges, build, enrich,
     AddressCollisionError, Edge, EdgeKind, Node, NodeKind, NameGraph,
+    Scope, scopes,
 )
+from .bindings import Listing, Loading, ModuleToLoad
 from .model import Module, ReferencesSection
 
 
@@ -156,39 +158,25 @@ class LobRefCycleError(Exception):
         )
 
 
-def _used_in_code(graph: NameGraph) -> dict[str, dict[str, set[str]]]:
-    """For each module, the names of other modules' own code that its
-    tree uses, by the module that defines them: ``{user: {defining
-    module: names}}``, read from the ``USES`` edges.
-
-    A name is another module's own code when its symbol is written in a
-    code block of that module, and not when a ``~property`` there
-    defines it."""
-    found: dict[str, dict[str, set[str]]] = {}
+def _used_in_code(graph: NameGraph) -> dict[str, set[str]]:
+    """For each module, the other modules whose own code its tree uses,
+    read from the ``USES`` edges: a name written in a code block of the
+    other module (not one a ``~property`` there defines), or the module
+    itself, which a qualified use names whatever follows its path."""
+    found: dict[str, set[str]] = {}
     for edge in graph.edges(EdgeKind.USES):
         target = graph.node(edge.target)
         holder = graph.parent_of(edge.target)
-        if (target is None or target.kind != NodeKind.SYMBOL
-                or holder is None or holder.kind != NodeKind.CODE):
+        in_code = (target is not None and target.kind == NodeKind.SYMBOL
+                   and holder is not None and holder.kind == NodeKind.CODE)
+        is_module = target is not None and target.kind == NodeKind.MODULE
+        if not (in_code or is_module):
             continue
         user = graph.module_of(edge.source)
         defining = graph.module_of(edge.target)
         if user is None or defining is None or user == defining:
             continue
-        found.setdefault(user, {}).setdefault(defining, set()).add(
-            target.name)
-    return found
-
-
-def _defined_in_code(graph: NameGraph) -> dict[str, set[str]]:
-    """For each module, the names its own code defines: the symbols
-    written in its code blocks."""
-    found: dict[str, set[str]] = {}
-    for symbol in graph.nodes(NodeKind.SYMBOL):
-        holder = graph.parent_of(symbol.address)
-        if holder is not None and holder.kind == NodeKind.CODE:
-            found.setdefault(graph.module_of(symbol.address), set()).add(
-                symbol.name)
+        found.setdefault(user, set()).add(defining)
     return found
 
 
@@ -201,8 +189,9 @@ def load_order(graph: NameGraph, address: str, kit=None) -> list[str]:
     loading"). Module A *needs* module B when A lists B in
     ``#References`` (an ``IMPORTS`` edge) and the code of A, its claims
     and its tests included, uses a name B's own code defines (a ``USES``
-    edge into a code block of B), less the names A's own code defines.
-    A listing that is not needed is a citation and loads nothing.
+    edge into a code block of B, the graph having resolved each use in
+    A's scope). A listing that is not needed is a citation and loads
+    nothing.
 
     That is read from *graph*, which must have been built with the
     binding's symbol and call extractors. When the binding's reference
@@ -211,20 +200,30 @@ def load_order(graph: NameGraph, address: str, kit=None) -> list[str]:
     tree decides: a listing of a module below the listing module
     (``gutenberg/hamlet`` is below ``gutenberg``) is a citation, and any
     other is needed."""
+    return _load_order(address, _need(graph, kit))
+
+
+def _need(graph: NameGraph, kit) -> Callable[[str], list[str]]:
+    """What a module needs of those it lists, as :func:`load_order`
+    says, in the order they are listed."""
     complete = (kit is not None and kit.complete_references
                 and kit.extract_calls is not None)
     used = _used_in_code(graph) if complete else {}
-    defined = _defined_in_code(graph) if complete else {}
 
     def needs(user: str) -> list[str]:
         listed = [node.address for node in graph.imports_of(user)]
         if not complete:
             return [dep for dep in listed
                     if not dep.startswith(user + "/")]
-        own = defined.get(user, set())
-        return [dep for dep in listed
-                if used.get(user, {}).get(dep, set()) - own]
+        return [dep for dep in listed if dep in used.get(user, set())]
 
+    return needs
+
+
+def _load_order(
+    address: str, needs: Callable[[str], list[str]],
+) -> list[str]:
+    """The modules *address* needs by *needs*, dependencies first."""
     visited: set[str] = set()
     stack: list[str] = [address]
     order: list[str] = []
@@ -250,25 +249,58 @@ def load_order(graph: NameGraph, address: str, kit=None) -> list[str]:
 
 def load_dependencies(
     graph: NameGraph, address: str, root: Path, kit=None,
-) -> list[Module]:
+) -> list[ModuleToLoad]:
     """The modules the code of the module at *address* needs
     (:func:`load_order`), parsed from their files under *root*, in that
-    order. This is what a command hands a binding as ``deps``. A module
-    that cannot be read is skipped; its absence shows where it is used.
-    Raises :class:`LobRefCycleError`."""
+    order, each with what its needed listings bring it
+    (:func:`listings_of`): the ``deps`` of :func:`loading_for`, and
+    what a command hands a binding's ``build``. A module that cannot be
+    read is skipped; its absence shows where it is used. Raises
+    :class:`LobRefCycleError`."""
     from .parser import parse_file
     from .model import from_tree
 
-    modules: list[Module] = []
-    for dep in load_order(graph, address, kit):
+    needs = _need(graph, kit)
+    found = scopes(graph)
+    loaded: list[ModuleToLoad] = []
+    for dep in _load_order(address, needs):
         node = graph.node(dep)
         path = (root / node.file if node is not None and node.file
                 else resolve_module_path(dep, root))
         try:
-            modules.append(from_tree(parse_file(path)))
+            module = from_tree(parse_file(path))
         except Exception:
-            pass
-    return modules
+            continue
+        loaded.append(ModuleToLoad(
+            module=module, lob_path=path,
+            listings=_listings(found[dep], needs)))
+    return loaded
+
+
+def loading_for(
+    graph: NameGraph, address: str, root: Path, kit=None,
+) -> Loading:
+    """What the module at *address* in the project at *root* runs with:
+    the modules its code needs (:func:`load_dependencies`) and what its
+    own listings bring it (:func:`listings_of`). This is what a command
+    hands a binding as ``loading``. Raises :class:`LobRefCycleError`."""
+    return Loading(
+        deps=tuple(load_dependencies(graph, address, root, kit)),
+        listings=tuple(listings_of(graph, address, kit)))
+
+
+def listings_of(graph: NameGraph, address: str, kit=None) -> list[Listing]:
+    """What each listing the code of the module at *address* needs brings
+    it, in the order they are listed (:meth:`notlob.graph.Scope.bare`).
+    A listing made only to cite brings nothing and is left out."""
+    return list(_listings(scopes(graph)[address], _need(graph, kit)))
+
+
+def _listings(
+    scope: Scope, needs: Callable[[str], list[str]],
+) -> tuple[Listing, ...]:
+    return tuple(Listing(address=dep, names=scope.bare(dep))
+                 for dep in needs(scope.module))
 
 
 def _module_graph(
@@ -313,6 +345,7 @@ def build_package(
     call_extractor:  Callable | None = None,
     collisions:      list | None = None,
     split_imports:   Callable | None = None,
+    qualifier:       Callable | None = None,
 ) -> NameGraph:
     """Build a package-level NameGraph.
 
@@ -350,6 +383,10 @@ def build_package(
         ``#References`` into statements, for the ``IMPORT`` nodes
         (see :data:`notlob.bindings.ImportSplitter`); used with
         *extractor*, by the same binding.
+    qualifier:
+        Optional spelling of a module's address in the language's code
+        (see :data:`notlob.bindings.Qualifier`), so that a qualified use
+        resolves to the module it names; used with *call_extractor*.
     collisions:
         Optional list to collect name collisions in.  Without one, the
         first module whose names collide raises
@@ -405,7 +442,7 @@ def build_package(
 
     # Fifth pass: add USES edges from statically visible call references.
     if call_extractor is not None:
-        add_uses_edges(graph, call_extractor)
+        add_uses_edges(graph, call_extractor, qualifier)
 
     return graph
 
@@ -415,6 +452,7 @@ def file_graph(
     extractor:      Callable | None = None,
     call_extractor: Callable | None = None,
     split_imports:  Callable | None = None,
+    qualifier:      Callable | None = None,
 ) -> NameGraph:
     """The graph of the one ``.lob`` file at *path*, which is in no project:
     the graph of a project of one file. The module's ``file`` is *path* as
@@ -434,7 +472,7 @@ def file_graph(
     add_source(graph, module)
     add_cites_edges(graph)
     if call_extractor is not None and extractor is not None:
-        add_uses_edges(graph, call_extractor)
+        add_uses_edges(graph, call_extractor, qualifier)
     return graph
 
 

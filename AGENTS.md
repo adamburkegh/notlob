@@ -55,6 +55,7 @@ npm install                               install TypeScript toolchain (tsx, tsc
 - 80-character line width.
 - Follow Python conventions in `notlob/`; Haskell conventions in
   Haskell binding code.
+- Avoid anonymous types, especially anonymous tuples:  正名
 - Keep other technologies boring — this is an experiment in document
   structure, not build tooling.
 

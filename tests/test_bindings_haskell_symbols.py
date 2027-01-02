@@ -11,6 +11,7 @@ source format).  The extractor dedents before processing, so the
 column-0 invariant is established inside the function.
 """
 
+from notlob.bindings import NameUse
 from notlob.bindings.haskell import extract_symbols
 from notlob.bindings.haskell.symbols import extract_calls
 
@@ -382,7 +383,7 @@ class TestEdgeCases:
 # ── extract_calls ────────────────────────────────────────────
 
 def _call_names(calls):
-    return [n for n, _ in calls]
+    return [use.name for use in calls]
 
 
 class TestExtractCalls:
@@ -416,22 +417,23 @@ class TestExtractCalls:
 
     def test_returns_line_numbers(self):
         src = "f x = g x\ng2 x = h x"
-        pairs = dict(extract_calls(src))
-        assert pairs["g"] == 1
-        assert pairs["h"] == 2
+        lines = {use.name: use.relative_line for use in extract_calls(src)}
+        assert lines["g"] == 1
+        assert lines["h"] == 2
 
     def test_every_line_a_name_is_on_is_given(self):
         src = "f x = g x\nf2 x = g x"
-        assert [p for p in extract_calls(src) if p[0] == "g"] == [
-            ("g", 1), ("g", 2)]
+        assert [use for use in extract_calls(src) if use.name == "g"] == [
+            NameUse("g", 1), NameUse("g", 2)]
 
     def test_a_name_twice_on_one_line_is_that_line_once(self):
         src = "f x = g (g x)"
-        assert [p for p in extract_calls(src) if p[0] == "g"] == [("g", 1)]
+        assert [use for use in extract_calls(src) if use.name == "g"] == [
+            NameUse("g", 1)]
 
 
 def _span(info):
-    return (info.name, info.first_line, info.last_line)
+    return (info.name, info.first_relative_line, info.last_relative_line)
 
 
 class TestSymbolLines:
@@ -457,5 +459,6 @@ class TestSymbolLines:
         lines = ["    f :: Int", "    f = 1", "", "    data C = A", "      | B"]
         for info in _syms(lines):
             dedented = [ln[4:] for ln in lines]
-            held = dedented[info.first_line - 1:info.last_line]
+            held = dedented[
+                info.first_relative_line - 1:info.last_relative_line]
             assert "\n".join(held) == info.source

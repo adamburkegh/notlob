@@ -5,6 +5,7 @@ CodeBlock.lines) to a list of SymbolInfo objects.  Each carries the
 top-level defined name and its dedented source text.
 """
 
+from notlob.bindings import NameUse
 from notlob.bindings.python import extract_symbols
 from notlob.bindings.python.symbols import extract_calls
 
@@ -176,7 +177,7 @@ def test_class_source_includes_methods():
 # ── extract_calls ────────────────────────────────────────────
 
 def _call_names(calls):
-    return [n for n, _ in calls]
+    return [use.name for use in calls]
 
 
 class TestExtractCalls:
@@ -193,11 +194,55 @@ class TestExtractCalls:
     def test_excludes_print(self):
         assert "print" not in _call_names(extract_calls("def f():\n    print('hi')"))
 
-    def test_parameter_included_unfiltered(self):
+    def test_a_parameter_is_not_a_module_name(self):
         src = "def f(x):\n    return g(x)"
-        names = _call_names(extract_calls(src))
-        assert "x" in names
-        assert "g" in names
+        assert _call_names(extract_calls(src)) == ["g"]
+
+
+class TestExtractCallsFollowsPythonsScopes:
+    """Only names the code looks up at module level are its uses; the
+    compiler decides which they are."""
+
+    def test_a_local(self):
+        assert extract_calls("def f():\n    g = 1\n    return g") == []
+
+    def test_a_lambda_parameter(self):
+        assert extract_calls("h = lambda g: g()") == []
+
+    def test_a_comprehension_variable(self):
+        assert _call_names(extract_calls("xs = [g for g in items]")) == [
+            "items"]
+
+    def test_a_generator_variable(self):
+        assert _call_names(extract_calls("xs = list(g for g in items)")) \
+            == ["items"]
+
+    def test_a_name_of_an_enclosing_function(self):
+        src = ("def f(g):\n    def inner():\n        return g()\n"
+               "    return inner\n")
+        assert extract_calls(src) == []
+
+    def test_a_declared_global(self):
+        assert extract_calls("def f():\n    global n\n    n = n + 1\n") \
+            == [NameUse("n", 3)]
+
+    def test_a_default_and_a_decorator_are_the_modules(self):
+        src = "@deco\ndef f(a=g):\n    return a\n"
+        assert extract_calls(src) == [NameUse("deco", 1), NameUse("g", 2)]
+
+    def test_a_class_bodys_own_name_is_not_a_module_name(self):
+        src = ("class C:\n    x = 1\n    y = x + n\n"
+               "    def m(self):\n        return x\n")
+        # The method's x is the module's: a method does not see the
+        # class body's names.
+        assert extract_calls(src) == [NameUse("n", 3), NameUse("x", 5)]
+
+    def test_a_name_the_module_level_text_assigns_is_still_used(self):
+        assert extract_calls("X = g()\nX == 1\n") == [
+            NameUse("X", 2), NameUse("g", 1)]
+
+    def test_top_level_await_compiles(self):
+        assert extract_calls("await g()") == [NameUse("g", 1)]
 
     def test_cross_function_refs(self):
         src = "def pipeline(x):\n    return encode(decode(x))"
@@ -217,16 +262,82 @@ class TestExtractCalls:
 
     def test_returns_line_numbers(self):
         src = "def f():\n    return g()\ndef f2():\n    return h()"
-        pairs = dict(extract_calls(src))
-        assert pairs["g"] == 2
-        assert pairs["h"] == 4
+        lines = {use.name: use.relative_line for use in extract_calls(src)}
+        assert lines["g"] == 2
+        assert lines["h"] == 4
 
     def test_every_line_a_name_is_on_is_given(self):
         src = "def f():\n    g()\ndef f2():\n    g()"
-        assert extract_calls(src) == [("g", 2), ("g", 4)]
+        assert extract_calls(src) == [NameUse("g", 2), NameUse("g", 4)]
 
     def test_a_name_twice_on_one_line_is_that_line_once(self):
-        assert extract_calls("def f():\n    return g() + g()") == [("g", 2)]
+        assert extract_calls("def f():\n    return g() + g()") == [
+            NameUse("g", 2)]
+
+
+class TestExtractCallsReportsAttributes:
+    """A use carries the attributes taken of the name in turn, which the
+    graph reads as a module path when one is listed."""
+
+    def test_a_qualified_call(self):
+        assert extract_calls("gutenberg.corpus.load_play()") == [
+            NameUse("gutenberg", 1, ("corpus", "load_play"))]
+
+    def test_a_qualified_call_in_a_function(self):
+        src = "def f():\n    return gutenberg.corpus.load_play()\n"
+        assert extract_calls(src) == [
+            NameUse("gutenberg", 2, ("corpus", "load_play"))]
+
+    def test_a_qualified_value(self):
+        assert extract_calls("x = gutenberg.corpus.PLAYS") == [
+            NameUse("gutenberg", 1, ("corpus", "PLAYS"))]
+
+    def test_a_bare_use_has_none(self):
+        assert extract_calls("g()") == [NameUse("g", 1)]
+
+    def test_an_attribute_stored_to_is_not_taken(self):
+        assert extract_calls("gutenberg.corpus.x = 1") == [
+            NameUse("gutenberg", 1, ("corpus",))]
+
+    def test_an_attribute_of_a_call_is_not_taken(self):
+        assert extract_calls("g().h") == [NameUse("g", 1)]
+
+    def test_two_runs_on_one_line_are_two_uses(self):
+        assert extract_calls("a.b() + a.c()") == [
+            NameUse("a", 1, ("b",)), NameUse("a", 1, ("c",))]
+
+
+class TestExtractCallsReportsImports:
+    """Each path an absolute import names is a use, marked as imported,
+    whatever name it binds: the names it binds are the binding's."""
+
+    def test_an_import(self):
+        assert extract_calls("import a.b") == [
+            NameUse("a", 1, ("b",), imported=True)]
+
+    def test_an_import_as(self):
+        assert extract_calls("import a.b as x") == [
+            NameUse("a", 1, ("b",), imported=True)]
+
+    def test_each_name_from_a_module(self):
+        assert extract_calls("from a.b import c, d as e") == [
+            NameUse("a", 1, ("b", "c"), imported=True),
+            NameUse("a", 1, ("b", "d"), imported=True)]
+
+    def test_star_names_the_module(self):
+        assert extract_calls("from a.b import *") == [
+            NameUse("a", 1, ("b",), imported=True)]
+
+    def test_a_relative_import_names_nothing(self):
+        assert extract_calls("from . import c") == []
+
+    def test_an_import_in_a_function(self):
+        assert extract_calls("def f():\n    import a.b\n") == [
+            NameUse("a", 2, ("b",), imported=True)]
+
+    def test_a_module_named_as_a_builtin_is_kept(self):
+        assert extract_calls("import copyright") == [
+            NameUse("copyright", 1, imported=True)]
 
 
 def test_syntax_error_source_is_not_present():
@@ -235,7 +346,7 @@ def test_syntax_error_source_is_not_present():
 
 
 def _span(info):
-    return (info.name, info.first_line, info.last_line)
+    return (info.name, info.first_relative_line, info.last_relative_line)
 
 
 class TestSymbolLines:
@@ -270,5 +381,6 @@ class TestSymbolLines:
         lines = ["    def f():", "        return 1", "", "    X = 2"]
         for info in extract_symbols(lines):
             dedented = [ln[4:] for ln in lines]
-            held = dedented[info.first_line - 1:info.last_line]
+            held = dedented[
+                info.first_relative_line - 1:info.last_relative_line]
             assert "\n".join(held) == info.source

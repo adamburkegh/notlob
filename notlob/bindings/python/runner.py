@@ -1,9 +1,10 @@
 """notlob.bindings.python.runner — claim runner for the Python binding.
 
-Assembles a module's code (with lob-ref dependencies inlined, mirroring
-``build_python``) into a self-contained harness script, runs it as a
-*subprocess* with an interpreter resolved from ``PATH``, and parses a
-line protocol from its stdout back into ``ClaimResult`` objects.  See
+Assembles a module's code, importing what its listings bring it, into a
+harness script, writes the modules it needs as files beside the script
+under the project's root package, runs the script as a *subprocess*
+with an interpreter resolved from ``PATH``, and parses a line protocol
+from its stdout back into ``ClaimResult`` objects.  See
 ``notlob.bindings.python.harness`` for the harness scripts themselves
 and the exact protocol.
 
@@ -62,9 +63,12 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from notlob.bindings import (
-    ClaimResult, ClaimToRun, Status, Submitted, iter_assertions, reconcile,
+    ClaimResult, ClaimToRun, Loading, SourceFile, Status, Submitted,
+    iter_assertions, reconcile,
 )
-from notlob.bindings.python.assemble import assemble_with_deps
+from notlob.bindings.python.assemble import (
+    Layout, module_file, module_files,
+)
 from notlob.bindings.python.harness import (
     PropertyBlock, build_examples_harness, build_properties_harness,
     build_tests_harness,
@@ -121,22 +125,33 @@ def _notlob_site_packages() -> str:
 
 # ── Subprocess execution ────────────────────────────────────────
 
+def _write_files(directory: Path, files: Sequence[SourceFile]) -> None:
+    for file in files:
+        target = directory.joinpath(*file.path.parts)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(file.text, encoding="utf-8")
+
+
 def _run_harness(
     script: str,
     keep_path: Path | None = None,
     timeout: int = 120,
+    files: Sequence[SourceFile] = (),
 ) -> tuple[str, str, int]:
-    """Write *script* to a temp file and run it with the resolved
-    interpreter. Returns ``(stdout, stderr, returncode)``.
+    """Write *script* to a temp file, with *files*, the modules it
+    imports, beside it, and run it with the resolved interpreter.
+    Python puts a script's own directory first on ``sys.path``, so they
+    import with no path set. Returns ``(stdout, stderr, returncode)``.
 
-    If *keep_path* is set, *script* is also written there for
-    inspection -- errors doing so are silently ignored so they never
+    If *keep_path* is set, *script* and *files* are also written there
+    for inspection -- errors doing so are silently ignored so they never
     interfere with the actual run.
     """
     if keep_path is not None:
         try:
             keep_path.parent.mkdir(parents=True, exist_ok=True)
             keep_path.write_text(script, encoding="utf-8")
+            _write_files(keep_path.parent, files)
         except OSError:
             pass
 
@@ -148,6 +163,7 @@ def _run_harness(
     tmp_path = Path(tmpdir) / "_harness.py"
     try:
         tmp_path.write_text(script, encoding="utf-8")
+        _write_files(Path(tmpdir), files)
         try:
             # PYTHONIOENCODING controls the *child* interpreter's own
             # stdout/stderr encoding -- without it, a harness that
@@ -166,9 +182,13 @@ def _run_harness(
             # buffer -- including the CLAIM line of the claim that was
             # running. Unbuffered, everything the child printed reaches
             # the parent, so the parser knows where the run stopped.
+            #
+            # PYTHONSAFEPATH would keep the script's directory off
+            # sys.path, and the modules it imports are there.
             child_env = dict(
                 os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1",
             )
+            child_env.pop("PYTHONSAFEPATH", None)
             proc = subprocess.run(
                 [interpreter, str(tmp_path)],
                 capture_output=True,
@@ -446,20 +466,15 @@ def _parse_property_protocol(
 # ── Dependency loading / assembly ───────────────────────────────
 
 def _module_source(
-    module: Module, deps: Sequence[Module], file_path: Path | None,
+    module: Module, loading: Loading, layout: Layout,
+    file_path: Path | None,
 ) -> str:
-    """Return *module*'s code, with the dependencies notlob handed over
-    inlined before it -- the subprocess harness has no loader around it
-    at execution time, so dependency source has to be inlined directly,
-    same as ``build_python``.
+    """Return *module*'s code for the harness script, importing what its
+    listings bring it.
 
-    The module's own ``__file__`` is the ``.lob`` file it is written in,
-    as it was under the original in-process loader; the harness script
-    would otherwise be what code sees. A build sets none: an artifact is
-    portable."""
-    prelude = (f"__file__ = {str(Path(file_path).resolve())!r}"
-               if file_path is not None else "")
-    return assemble_with_deps(module, list(deps), prelude)
+    Its ``__file__`` is the ``.lob`` file it is written in; the harness
+    script would otherwise be what code sees."""
+    return module_file(module, loading.listings, layout.package, file_path)
 
 
 # ── What the claims handed over come to ─────────────────────────
@@ -520,15 +535,15 @@ def run_examples(
     file_path: Path | None = None,
     root: Path | None = None,
     keep_dir: Path | None = None,
-    deps: Sequence[Module] = (),
+    loading: Loading = Loading(),
+    layout: Layout = Layout(),
 ) -> list[ClaimResult]:
     """Run the ~example *claims* of a module and return results.
 
     Runs in a subprocess under the ``PATH``-resolved interpreter (see
-    module docstring); *root*, the project root, is accepted for the
-    shared ``BindingKit`` call site but unused -- *deps*, the modules
-    whose code the module needs (dependencies first), are inlined into
-    the harness source.
+    module docstring), with the modules of *loading* beside it (see
+    :func:`_run_harness`); *root*, the project root, is accepted for the
+    shared ``BindingKit`` call site but unused.
 
     *keep_dir*, when provided, causes the harness script actually run
     to be written to ``<keep_dir>/_examples.py`` for inspection.
@@ -537,12 +552,14 @@ def run_examples(
     if not assertions:
         return []
 
-    source = _module_source(module, deps, file_path)
+    source = _module_source(module, loading, layout, file_path)
     script = build_examples_harness(
         source, assertions, _notlob_site_packages(),
     )
     keep_path = (keep_dir / "_examples.py") if keep_dir else None
-    stdout, stderr, rc = _run_harness(script, keep_path=keep_path)
+    stdout, stderr, rc = _run_harness(
+        script, keep_path=keep_path,
+        files=module_files(loading.deps, layout, set_file=True))
 
     fp = str(file_path) if file_path else None
     return _parse_protocol(stdout, stderr, assertions, fp, returncode=rc)
@@ -556,7 +573,8 @@ def run_tests(
     file_path: Path | None = None,
     root: Path | None = None,
     keep_dir: Path | None = None,
-    deps: Sequence[Module] = (),
+    loading: Loading = Loading(),
+    layout: Layout = Layout(),
 ) -> list[ClaimResult]:
     """Run the tests in *claims*, the assertions in #Tests, and return
     results.
@@ -584,10 +602,12 @@ def run_tests(
     if not assertions:
         return []
 
-    source = _module_source(module, deps, file_path)
+    source = _module_source(module, loading, layout, file_path)
     script = build_tests_harness(source, assertions, _notlob_site_packages())
     keep_path = (keep_dir / "_tests.py") if keep_dir else None
-    stdout, stderr, rc = _run_harness(script, keep_path=keep_path)
+    stdout, stderr, rc = _run_harness(
+        script, keep_path=keep_path,
+        files=module_files(loading.deps, layout, set_file=True))
 
     fp = str(file_path) if file_path else None
     return _parse_protocol(stdout, stderr, assertions, fp, returncode=rc)
@@ -601,7 +621,8 @@ def run_properties(
     file_path: Path | None = None,
     root: Path | None = None,
     keep_dir: Path | None = None,
-    deps: Sequence[Module] = (),
+    loading: Loading = Loading(),
+    layout: Layout = Layout(),
 ) -> list[ClaimResult]:
     """Run the ~property *claims* of a module and return results.
 
@@ -629,12 +650,14 @@ def run_properties(
     if not properties:
         return []
 
-    source = _module_source(module, deps, file_path)
+    source = _module_source(module, loading, layout, file_path)
     script = build_properties_harness(
         source, properties, _notlob_site_packages(),
     )
     keep_path = (keep_dir / "_properties.py") if keep_dir else None
-    stdout, stderr, rc = _run_harness(script, keep_path=keep_path)
+    stdout, stderr, rc = _run_harness(
+        script, keep_path=keep_path,
+        files=module_files(loading.deps, layout, set_file=True))
 
     fp = str(file_path) if file_path else None
     return _parse_property_protocol(

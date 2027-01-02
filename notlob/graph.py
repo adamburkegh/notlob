@@ -88,10 +88,11 @@ import fnmatch
 import textwrap
 from dataclasses import dataclass, field
 from enum import Enum, auto
-from typing import Callable, Iterator
+from typing import Iterator, Mapping, Sequence
 
 from .bindings import (
-    ClaimToRun, Extractor, ImportSplitter, SymbolInfo, default_split_imports,
+    CallExtractor, ClaimToRun, Extractor, ImportSplitter, NameUse,
+    Qualifier, SourceSlice, SymbolInfo, default_split_imports,
 )
 from .model import (
     AppendixSection, BindingSection, BulletBlock, Claim, CodeBlock, Module,
@@ -110,6 +111,19 @@ def module_address(title: str) -> str:
     "Pricing"           -> "pricing"
     """
     return title.lower().replace(" ", "/")
+
+
+def package_address(graph: "NameGraph") -> str | None:
+    """The address of the package that every module of the project in
+    *graph* is under: that of its ``binding.lob`` heading, so a project
+    headed ``#Notlob Vids`` is ``notlob/vids``. A file in no project is
+    its own package. None for a graph of several modules and no
+    ``binding.lob``."""
+    modules = list(graph.nodes(kind=NodeKind.MODULE))
+    for node in modules:
+        if node.file == "binding.lob":
+            return node.address
+    return modules[0].address if len(modules) == 1 else None
 
 
 def named_address(scope: str, name: str) -> str:
@@ -1201,14 +1215,12 @@ def _add_imports(
     if section is None or node is None:
         return
     ordinals = Ordinals()
-    for text, first_line in split_imports(section.imports):
+    for statement in split_imports(section.imports):
         address = _positional_identity(
             node.address, NodeKind.IMPORT, ordinals.next(NodeKind.IMPORT))
         _add_child(graph, node.address, Node(
-            address=address, kind=NodeKind.IMPORT, text=text,
-            start_line=first_line,
-            end_line=(None if first_line is None
-                      else first_line + text.count("\n")),
+            address=address, kind=NodeKind.IMPORT, text=statement.text,
+            start_line=statement.first_line, end_line=statement.last_line,
             file=node.file,
         ))
     in_order = sorted(graph.children(node.address),
@@ -1231,16 +1243,18 @@ def _symbol_node(
     from what holds it (see :meth:`NameGraph.text`). A symbol the binding
     gave no lines for keeps its source and the first line of *holder*.
     """
-    if info.first_line is None or first is None:
+    if info.first_relative_line is None or first is None:
         return Node(
             address=address, kind=NodeKind.SYMBOL,
             text=info.source,
             start_line=holder.start_line, end_line=holder.end_line,
             file=file, name=info.name)
-    last = info.first_line if info.last_line is None else info.last_line
+    last = (info.first_relative_line if info.last_relative_line is None
+            else info.last_relative_line)
     return Node(
         address=address, kind=NodeKind.SYMBOL,
-        start_line=first + info.first_line - 1, end_line=first + last - 1,
+        start_line=first + info.first_relative_line - 1,
+        end_line=first + last - 1,
         file=file, name=info.name)
 
 
@@ -1376,7 +1390,8 @@ def add_cites_edges(graph: NameGraph) -> None:
     Must be called after all ``enrich()`` and IMPORTS passes so that
     ``graph.resolve()`` has the full import context available.
     """
-    cited: dict[tuple[str, str], set[int]] = {}
+    # leaf → cited → the lines it is cited on
+    cited: dict[str, dict[str, set[int]]] = {}
     for leaf in [node for node in graph.nodes() if node.refs]:
         context = graph.module_of(leaf.address)
         if context is None:
@@ -1385,93 +1400,231 @@ def add_cites_edges(graph: NameGraph) -> None:
             target = graph.resolve(ref.label, context=context)
             if target is None:
                 continue
-            lines = cited.setdefault((leaf.address, target.address), set())
+            lines = cited.setdefault(leaf.address, {}).setdefault(
+                target.address, set())
             if ref.start_line is not None:
                 lines.add(ref.start_line)
-    for (source, target), lines in cited.items():
-        graph.add_edge(Edge(
-            source=source, target=target, kind=EdgeKind.CITES,
-            lines=tuple(sorted(lines))))
+    for source, targets in cited.items():
+        for target, lines in targets.items():
+            graph.add_edge(Edge(
+                source=source, target=target, kind=EdgeKind.CITES,
+                lines=tuple(sorted(lines))))
 
 
-def _scanned_text(
-    graph: NameGraph, node: Node,
-) -> tuple[str | None, int | None]:
-    """The text a call extractor reads for *node*, dedented, and the file
-    line its first line is on.
+def _scanned_text(graph: NameGraph, node: Node) -> SourceSlice | None:
+    """The text a call extractor reads for *node*, or None for a node
+    that holds no code of its own.
 
     A symbol's text, from the line the symbol starts on. A claim's or a
     named test's lines, without the blank ones before the first, from the
     first that has text: they begin on the line after the sigil. A run of
-    bare assertions (``TEST_LINES``), from its own first line. A group
-    and ``#Tests`` hold tests, which are read on their own.
+    bare assertions (``TEST_LINES``) or an import statement, from its own
+    first line. A group and ``#Tests`` hold tests, which are read on
+    their own.
     """
     if node.kind == NodeKind.SYMBOL:
-        return graph.text(node.address), node.start_line
-    if node.kind == NodeKind.TEST_LINES:
-        return textwrap.dedent(node.text or ""), node.start_line
+        text = graph.text(node.address)
+        return SourceSlice(text, node.start_line) if text else None
+    if node.kind in (NodeKind.TEST_LINES, NodeKind.IMPORT):
+        text = textwrap.dedent(node.text or "")
+        return SourceSlice(text, node.start_line) if text else None
     if KINDS[node.kind].runnable:
         lines = (node.text or "").split("\n")
         blank = next((i for i, text in enumerate(lines) if text.strip()),
                      len(lines))
-        first = None if node.start_line is None else node.start_line + 1
-        return (textwrap.dedent("\n".join(lines[blank:])),
-                None if first is None else first + blank)
-    return None, None
+        text = textwrap.dedent("\n".join(lines[blank:]))
+        first = (None if node.start_line is None
+                 else node.start_line + 1 + blank)
+        return SourceSlice(text, first) if text else None
+    return None
+
+
+# ── Scope ─────────────────────────────────────────────────────
+
+@dataclass(frozen=True)
+class Scope:
+    """What the code written in one scope can reach: a module, or a
+    ``~property``, ``#Tests`` or test group in it
+    (:meth:`NameGraph.scope_of`).
+
+    A bare name reaches the symbols of the innermost scope that defines
+    it, out to the module: the module's own name shadows any its
+    listings bring, and a ``~property``'s own is reached from that
+    property alone. Otherwise it reaches what the modules the module
+    lists define in their code, each of them where two do, which is
+    ambiguous (the ``ambiguity`` check reports it). A qualified use
+    (``notlob_vids.board.height``) that no own name shadows reaches
+    through the listed module whose path is the longest among its
+    names. A name nothing in scope defines reaches nothing: a module
+    uses names only from the modules it lists.
+
+    module    The module the scope is in.
+    own       Each name the scope and those around it define, with the
+              symbols of the innermost that does.
+    listings  The modules the module lists, in order.
+    exports   The names each module of the project defines in its code
+              (not in a ``~property``), with their symbols.
+    paths     How the binding's code spells each module (its
+              :data:`~notlob.bindings.Qualifier`), where it can.
+    """
+    module:   str
+    own:      Mapping[str, tuple[str, ...]]
+    listings: tuple[str, ...]
+    exports:  Mapping[str, Mapping[str, tuple[str, ...]]]
+    paths:    Mapping[str, tuple[str, ...]]
+
+    def resolve(self, use: NameUse) -> list[str]:
+        """The addresses a bare or qualified *use* reaches."""
+        own = self.own.get(use.name)
+        if own:
+            return list(own)
+        by_path = self.qualified(self.listings, use)
+        if by_path is not None:
+            return by_path
+        return [address for dep in self.listings
+                for address in self.exports.get(dep, {}).get(use.name, ())]
+
+    def bare(self, listing: str) -> tuple[str, ...]:
+        """The names the module's *listing* brings it bare: those the
+        listed module defines in its code, less those an own name
+        shadows or another listing defines too."""
+        return tuple(sorted(
+            name for name in self.exports.get(listing, {})
+            if name not in self.own
+            and not any(name in self.exports.get(dep, {})
+                        for dep in self.listings if dep != listing)))
+
+    def qualified(
+        self, candidates: Sequence[str], use: NameUse,
+    ) -> list[str] | None:
+        """What *use* reaches through the one of the *candidates* modules
+        whose path is the longest among its names: the symbol named
+        after the path, or the module; None when no path is among
+        them."""
+        names = (use.name, *use.attributes)
+        best: tuple[str, ...] = ()
+        best_module = None
+        for dep in candidates:
+            path = self.paths.get(dep, ())
+            if (len(best) < len(path) <= len(names)
+                    and names[:len(path)] == path):
+                best, best_module = path, dep
+        if best_module is None:
+            return None
+        if len(best) == len(names):
+            return [best_module]
+        # A name the graph cannot see in the module (one a re-export
+        # brings) still names the module.
+        return (list(self.exports.get(best_module, {}).get(
+            names[len(best)], ())) or [best_module])
+
+
+def imported(scope: Scope, use: NameUse) -> list[str]:
+    """What the path an import in *scope* names reaches
+    (``NameUse.imported``): another module of the project, listed or
+    not, or its symbol, by its path alone. The names an import binds are
+    the binding's, not the graph's, so no scope rule applies."""
+    return scope.qualified(
+        [module for module in scope.paths if module != scope.module],
+        use) or []
+
+
+def scopes(
+    graph: NameGraph, qualifier: Qualifier | None = None,
+) -> dict[str, Scope]:
+    """The :class:`Scope` of each scope in *graph*, by its address, with
+    modules spelt by *qualifier*. The symbols (``enrich``) and the
+    ``IMPORTS`` edges must be there."""
+    # scope → name → its symbols of that name
+    defined: dict[str, dict[str, list[str]]] = {}
+    for node in graph.nodes(kind=NodeKind.SYMBOL):
+        scope = graph.scope_of(node.address)
+        if scope is not None:
+            defined.setdefault(scope, {}).setdefault(
+                node.name, []).append(node.address)
+    modules = [node.address for node in graph.nodes(kind=NodeKind.MODULE)]
+    exports = {module: {name: tuple(symbols)
+                        for name, symbols in defined.get(module, {}).items()}
+               for module in modules}
+    package = package_address(graph)
+    paths: dict[str, tuple[str, ...]] = {}
+    if qualifier is not None and package is not None:
+        for module in modules:
+            if path := qualifier(package, module):
+                paths[module] = path
+    found: dict[str, Scope] = {}
+    for node in graph.nodes():
+        module = graph.module_of(node.address)
+        if not KINDS[node.kind].opens_scope or module is None:
+            continue
+        own: dict[str, tuple[str, ...]] = {}
+        scope: str | None = node.address
+        while scope is not None:
+            for name, symbols in defined.get(scope, {}).items():
+                own.setdefault(name, tuple(symbols))
+            parent = graph.parent_of(scope)
+            scope = None if parent is None else graph.scope_of(
+                parent.address)
+        found[node.address] = Scope(
+            module=module, own=own,
+            listings=tuple(dep.address for dep in graph.imports_of(module)),
+            exports=exports, paths=paths)
+    return found
 
 
 def add_uses_edges(
     graph:          NameGraph,
-    call_extractor: Callable[[str], list[tuple[str, int]]],
+    call_extractor: CallExtractor,
+    qualifier:      Qualifier | None = None,
 ) -> None:
     """Populate USES edges from statically visible symbol references.
 
-    Builds a name → address index from all SYMBOL nodes, then for each
-    node that holds code (a symbol, a claim, a named test, or one of the
-    runs of bare assertions in ``#Tests``, each on its own), calls
-    *call_extractor* on its text and adds a ``EdgeKind.USES`` edge for
-    every returned name that resolves to a known symbol address.
+    For each node that holds code (a symbol, a claim, a named test, one
+    of the runs of bare assertions in ``#Tests``, each on its own, or an
+    ``IMPORT`` statement), calls *call_extractor* on its text for the
+    names it uses, and adds an edge to what each reaches in the node's
+    :class:`Scope`, or for a path an import names, to what
+    :func:`imported` says. *qualifier* spells a module's path for a
+    qualified use; without one, a use resolves by its name alone. An
+    import's edge to a module the user does not list is the ``imports``
+    check's to report.
 
     Each edge carries ``lines``, every line a name is used on in the .lob
     file, each once and in order: the line the scanned text starts on,
     plus the line in that text, less one.  When no line is known there are
     none.
 
-    Both intra-module and cross-module references are handled identically:
-    the lookup is name-based across the whole graph.  Unresolved names
-    (builtins, parameters, dynamic calls) produce no edge and no error.
-
-    Must be called after all ``enrich()`` passes so the full symbol index
-    is available.
+    Must be called after all ``enrich()`` passes and after the
+    ``IMPORTS`` edges are added, so the symbols and listings are there.
     """
-    # Build name → [address] index over all known symbols.
-    name_index: dict[str, list[str]] = {}
-    for node in graph.nodes(kind=NodeKind.SYMBOL):
-        name_index.setdefault(node.name, []).append(node.address)
+    found = scopes(graph, qualifier)
 
-    # used: (source_addr, target_addr) → the lines it is used on, none when
-    # they are not known
-    used: dict[tuple[str, str], set[int]] = {}
+    # user → used → the lines it is used on, none when they are not known
+    used: dict[str, dict[str, set[int]]] = {}
     for node in (
         *graph.nodes(kind=NodeKind.SYMBOL),
+        *graph.nodes(kind=NodeKind.IMPORT),
         *(n for n in graph.nodes() if KINDS[n.kind].runnable),
     ):
-        source, base = _scanned_text(graph, node)
-        if not source:
+        scanned = _scanned_text(graph, node)
+        scope = found.get(graph.scope_of(node.address))
+        if scanned is None or scope is None:
             continue
-        for ref_name, src_line in call_extractor(source):
-            for target_addr in name_index.get(ref_name, []):
-                lines = used.setdefault((node.address, target_addr), set())
-                if base is not None:
-                    lines.add(base + (src_line - 1))
+        for use in call_extractor(scanned.text):
+            reached = (imported(scope, use) if use.imported
+                       else scope.resolve(use))
+            for target in reached:
+                lines = used.setdefault(node.address, {}).setdefault(
+                    target, set())
+                line = scanned.file_line(use.relative_line)
+                if line is not None:
+                    lines.add(line)
 
-    for (src_addr, tgt_addr), lines in used.items():
-        graph.add_edge(Edge(
-            source=src_addr,
-            target=tgt_addr,
-            kind=EdgeKind.USES,
-            lines=tuple(sorted(lines)),
-        ))
+    for user, targets in used.items():
+        for target, lines in targets.items():
+            graph.add_edge(Edge(
+                source=user, target=target, kind=EdgeKind.USES,
+                lines=tuple(sorted(lines))))
 
 
 def sigil_of(node: Node) -> str:

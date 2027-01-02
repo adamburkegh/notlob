@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 
+from notlob.bindings import NameUse
 from notlob.bindings.typescript.symbols import extract_calls, extract_symbols
 
 
@@ -138,7 +139,7 @@ class TestSource:
 
 
 def _call_names(calls):
-    return [n for n, _ in calls]
+    return [use.name for use in calls]
 
 
 # ── extract_calls ────────────────────────────────────────────
@@ -175,20 +176,20 @@ class TestExtractCalls:
 
     def test_returns_line_numbers(self):
         src = "function f() {\n  g();\n}\nfunction f2() {\n  h();\n}"
-        pairs = dict(extract_calls(src))
-        assert pairs["g"] == 2
-        assert pairs["h"] == 5
+        lines = {use.name: use.relative_line for use in extract_calls(src)}
+        assert lines["g"] == 2
+        assert lines["h"] == 5
 
     def test_every_line_a_name_is_on_is_given(self):
         src = "function f() { g(); }\nfunction f2() { g(); }"
-        assert extract_calls(src) == [("g", 1), ("g", 2)]
+        assert extract_calls(src) == [NameUse("g", 1), NameUse("g", 2)]
 
     def test_a_name_twice_on_one_line_is_that_line_once(self):
-        assert extract_calls("const x = g() + g();") == [("g", 1)]
+        assert extract_calls("const x = g() + g();") == [NameUse("g", 1)]
 
 
 def _span(info):
-    return (info.name, info.first_line, info.last_line)
+    return (info.name, info.first_relative_line, info.last_relative_line)
 
 
 class TestSymbolLines:
@@ -211,12 +212,14 @@ class TestSymbolLines:
 
     def test_the_last_line_is_the_last_that_has_text(self):
         (info,) = syms(["    const A = 1;   ", "", "", "    // note", ""])
-        assert (info.first_line, info.last_line) == (1, 4)
+        assert info.first_relative_line == 1
+        assert info.last_relative_line == 4
 
     def test_the_lines_are_those_of_the_source(self):
         lines = ["    function f() {", "      return 1;", "    }", "",
                  "    const A = 2;"]
         for info in syms(lines):
             dedented = [ln[4:] for ln in lines]
-            held = dedented[info.first_line - 1:info.last_line]
+            held = dedented[
+                info.first_relative_line - 1:info.last_relative_line]
             assert "\n".join(held) == info.source

@@ -30,7 +30,9 @@ import subprocess
 from pathlib import Path
 from typing import Sequence
 
-from notlob.bindings import ClaimToRun, LintResult, ToolUnavailable
+from notlob.bindings import (
+    ClaimToRun, LintResult, Loading, ToolUnavailable,
+)
 from notlob.bindings.haskell.assemble import assemble
 from notlob.graph import module_address
 from notlob.model import Module
@@ -47,15 +49,16 @@ def lint_haskell(
     claims: Sequence[ClaimToRun],
     *,
     root: Path | None = None,
+    loading: Loading = Loading(),
 ) -> list[LintResult]:
     """Assemble *module* and run hlint; return a list of LintResults.
 
     *claims* are accepted for the kit's call shape; hlint looks at the
     assembled source only, which leaves claims out.
 
-    *root* is accepted for API symmetry with ``lint_python`` but is not
-    currently used — hlint is a style checker that does not need
-    cross-module name resolution.
+    *root* and *loading* are accepted for the kit's call shape but not
+    used — hlint is a style checker that does not need cross-module
+    name resolution.
 
     Raises ``ToolUnavailable`` when hlint cannot be found.  Returns
     an empty list when the module produces no assembler output (nothing

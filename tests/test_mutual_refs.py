@@ -25,7 +25,7 @@ from pathlib import Path
 
 import pytest
 
-from kitcalls import building, dependency_modules, in_project
+from kitcalls import building, built_text, dependency_modules, in_project
 from notlob import from_tree, parse_file
 from notlob.bindings import Status
 from notlob.bindings.python import build_python as _build_python, kit
@@ -126,7 +126,7 @@ class TestMutualReferencesRun:
     def test_the_use_is_loaded_as_code(self, pair):
         loaded = dependency_modules(
             _module(pair, "demo.lob"), pair, kit)
-        assert [m.title for m in loaded] == ["Core"]
+        assert [dep.module.title for dep in loaded] == ["Core"]
 
     def test_a_listing_the_code_does_not_use_loads_nothing(self, tmp_path):
         """Property 4. Not only in a cycle: a citation is never loaded."""
@@ -148,7 +148,7 @@ class TestMutualReferencesRun:
         })
         loaded = dependency_modules(
             _module(root, "user.lob"), root, kit)
-        assert [m.title for m in loaded] == ["Lib"]
+        assert [dep.module.title for dep in loaded] == ["Lib"]
 
     def test_a_tests_section_assertion_is_a_use(self, tmp_path):
         """More than one line, which used to leave the node's code
@@ -161,7 +161,7 @@ class TestMutualReferencesRun:
         })
         loaded = dependency_modules(
             _module(root, "user.lob"), root, kit)
-        assert [m.title for m in loaded] == ["Lib"]
+        assert [dep.module.title for dep in loaded] == ["Lib"]
 
     def test_a_name_in_a_string_or_comment_is_not_a_use(self, tmp_path):
         root = _project(tmp_path, {
@@ -187,10 +187,13 @@ class TestMutualReferencesRun:
         assert loaded == []
 
     def test_a_built_artifact_has_the_code_it_uses_and_no_more(self, pair):
+        """Core's build is Core's file alone; Demo's has Core's too."""
         core = build_python(_module(pair, "core.lob"), pair / "core.lob")
         demo = build_python(_module(pair, "demo.lob"), pair / "demo.lob")
-        assert "VALUE" not in core
-        assert core.index("def double") < demo.index("VALUE")
+        assert [f.module for f in core if f.module] == ["core"]
+        assert "import b.demo" not in built_text(core, "core")
+        assert "def double" in built_text(demo, "core")
+        assert "from b.core import double" in built_text(demo, "demo")
 
 
 class TestMutualReferencesAreInTheGraph:
@@ -247,7 +250,7 @@ class TestOverviewShape:
     def test_the_parts_load_what_they_use_and_not_the_overview(self, shop):
         tax = dependency_modules(
             _module(shop, "shop/tax.lob"), shop, kit)
-        assert [m.title for m in tax] == ["Shop Prices"]
+        assert [dep.module.title for dep in tax] == ["Shop Prices"]
         overview = dependency_modules(
             _module(shop, "shop.lob"), shop, kit)
         assert overview == []
@@ -283,7 +286,7 @@ class TestWhenUseCannotBeDetermined:
         from notlob.bindings.typescript import kit as typescript
         tax = dependency_modules(
             _module(shop, "shop/tax.lob"), shop, typescript)
-        assert [m.title for m in tax] == ["Shop", "Shop Prices"]
+        assert [dep.module.title for dep in tax] == ["Shop", "Shop Prices"]
 
 
 class TestTestsSectionUsesAreSeen:
@@ -334,7 +337,7 @@ class TestARealCycleIsAnError:
             "---\n\n#References\n    #Ping\n", encoding="utf-8")
         loaded = dependency_modules(
             _module(cycle, "ping.lob"), cycle, kit)
-        assert [m.title for m in loaded] == ["Pong"]
+        assert [dep.module.title for dep in loaded] == ["Pong"]
 
     def test_it_is_reported_by_name_not_as_a_name_error(
         self, cycle, monkeypatch, capsys,

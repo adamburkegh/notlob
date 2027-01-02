@@ -79,6 +79,7 @@ class TestFileAttribute:
     def test_a_built_artifact_carries_no_source_path(self, project):
         """Portable: the artifact must not bake in this machine's path."""
         module = from_tree(parse_file(project))
-        source = build_python(module, project)
+        source = "".join(f.text for f in build_python(module, project))
+        assert source
         assert str(project.resolve()) not in source
         assert str(project.parent) not in source

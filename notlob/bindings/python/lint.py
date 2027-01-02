@@ -21,28 +21,17 @@ The assembler prefixes each section with a comment of the form::
 mapping.  Lines that precede the first marker (i.e. the #References
 import block) are assigned to the first section found once it appears.
 
-Dependency context
-------------------
-Only the module's own assembled source is ever sent to ruff -- a
-dependency's source is never prepended. Instead, when a project root
-is available, ``_dependency_names`` collects the top-level names each
-direct lob-ref dependency defines, and an ``F821`` "undefined name"
-finding is dropped when the reported name is one of them: it's a
-genuine cross-module reference, not an actually-undefined name. An
-earlier version of this module prepended each dependency's full
-assembled source (imports included) for this instead, which both
-leaked the dependency's own findings into the referencing module's
-results (needing its own after-the-fact filtering) and could collide
-with a legitimate re-import of the same name in the referencing
-module's own ``#References`` (``F811``). Filtering by name after
-linting only the module's own text avoids both: ruff never sees
-anything but this module's own source, so there's nothing to
-misattribute and nothing for its own imports to collide with. (Real
-cross-module reference *correctness* -- is this call actually valid,
-not just "is this name spelled the same somewhere" -- is notlob's own
-``NameGraph``-based ``check`` command's job, which has the real call
-graph; ruff's F821 was only ever redundant noise for this case, not a
-check anything relies on for real coverage.)
+Listing imports
+---------------
+Ruff sees the module's own file as it runs: its ``#References``
+imports, then the imports its listings bring it, then its code. Those
+listing imports are the binding's, not the author's, and ruff's
+findings on them are dropped (an unused one is notlob's doing) but
+one: ``F811``, a listing's import rebinding a name a ``#References``
+import bound to something else, which Python would let pass silently.
+Ruff offers a fix for ``F811`` when the two are one symbol imported
+twice, which is fine, so only an ``F811`` with no fix is reported
+(``tests/test_lint.py`` pins that ruff behaviour).
 
 Claims aren't part of what gets linted -- ``assemble()`` only ever
 collects real body code, not ``~example``/``#Tests``/``~property``/
@@ -61,6 +50,7 @@ flagging an import a claim genuinely uses.
 
 from __future__ import annotations
 
+import functools
 import importlib.util
 import json
 import re
@@ -71,9 +61,14 @@ from pathlib import Path
 from typing import Sequence
 
 from notlob.bindings import (
-    ClaimToRun, LintResult, ToolUnavailable, parse_source_map,
+    ClaimToRun, Listing, Loading, LintResult, ToolUnavailable,
+    parse_source_map,
 )
-from notlob.bindings.python.assemble import assemble
+from notlob.bindings.python.assemble import (
+    Layout, assemble, listing_imports, references_imports, root_package,
+    root_refusal,
+)
+from notlob.bindings.python.runner import _resolve_python_interpreter
 from notlob.graph import module_address
 from notlob.model import Module
 
@@ -83,65 +78,111 @@ def lint_python(
     claims: Sequence[ClaimToRun],
     *,
     root: Path | None = None,
+    loading: Loading = Loading(),
+    layout: Layout = Layout(),
 ) -> list[LintResult]:
-    """Assemble *module* and run ruff; return a list of LintResults.
+    """Assemble *module*'s own file and run ruff; return a list of
+    LintResults.
 
     *claims* are every claim and test of the module, which the assembled
     source leaves out: a name only one of them uses is not reported as an
     unused import.
 
-    When *root* is provided and the module has lob-ref dependencies, an
-    ``F821`` finding for a name one of them defines is suppressed (see
-    module docstring) -- otherwise only the module's own source is ever
-    linted.
+    The file holds the imports *loading*'s listings bring, under the
+    package of the project's *layout* (see module docstring). *root* is
+    accepted for the kit's call shape.
+
+    The findings begin with what Python makes of the project package
+    itself (:func:`_root_findings`): the project's, not the module's,
+    so every module of the project reports them.
 
     Raises ``ToolUnavailable`` when ruff cannot be found (ruff is a
     core notlob dependency, so this should not happen in a correct
     install).  Returns an empty list when the module produces no
     assembler output (nothing to check, so the tool is not needed).
     """
-    mod_source = assemble(module)
-    if not mod_source:
+    generated = [line for listing in loading.listings
+                 for line in listing_imports(listing, layout.package)]
+    source = assemble(module, imports=generated)
+    if not source:
         return []
-
-    dep_names  = _dependency_names(module, root) if root else frozenset()
-    source_map = parse_source_map(mod_source)
-    mod_addr   = module_address(module.title)
-    claim_text = _claim_text(claims)
-
-    return _run_ruff(mod_source, source_map, mod_addr, claim_text, dep_names)
+    address = module_address(module.title)
+    return [*_root_findings(layout, address), *_run_ruff(
+        source, parse_source_map(source), address, _claim_text(claims),
+        _listing_rows(module, loading.listings, layout.package))]
 
 
 # ── Internals ─────────────────────────────────────────────────
 
-def _dependency_names(module: Module, root: Path) -> frozenset[str]:
-    """Top-level names defined by *module*'s direct lob-ref dependencies.
+def _root_findings(layout: Layout, address: str) -> list[LintResult]:
+    """What lint says of the project package *layout* names (its
+    heading's address), for the module at *address*: why Python refuses
+    it (``root-refused``), or that it shadows a package installed on the
+    interpreter tests run under (``root-installed``), which breaks only
+    what imports that package."""
+    if layout.package is None:
+        return []
+    refusal = root_refusal(layout.package)
+    if refusal is not None:
+        return [LintResult(
+            address, "root-refused",
+            f"the project package cannot be spelt in Python: {refusal}; "
+            f"retitle the heading that names it")]
+    name = root_package(layout.package)
+    interpreter = _shadowed_on(name, layout.root_files())
+    if interpreter is None:
+        return []
+    return [LintResult(
+        address, "root-installed",
+        f"the project package `{name}` shadows the `{name}` installed on "
+        f"{interpreter}, for anything in the process that imports it")]
 
-    Used only to recognise a cross-module reference so a genuine
-    ``F821`` "undefined name" isn't reported for it; see module
-    docstring. ``extract_symbols`` already ignores ``import`` lines (it
-    only handles ``def``/``class``/assignment nodes), so a dependency's
-    own imported names are never included here -- intentionally: this
-    is about the dependency's *own* name surface, not what it imports.
-    """
-    from notlob import from_tree, parse_file
-    from notlob.bindings.python.symbols import extract_symbols
-    from notlob.project import module_lob_refs, resolve_module_path
 
-    names: set[str] = set()
-    for dep_addr in module_lob_refs(module):
-        try:
-            dep_path = resolve_module_path(dep_addr, root)
-            dep_mod  = from_tree(parse_file(dep_path))
-            dep_src  = assemble(dep_mod)
-            if dep_src:
-                names.update(
-                    s.name for s in extract_symbols(dep_src.splitlines())
-                )
-        except Exception:
-            pass  # missing dep — will surface as a claim execution error
+# argv: the root's name, then Layout.root_files(). See _shadowed_on.
+_SHADOWS = ("import importlib.util, os, sys; "
+            "sys.path = [p for p in sys.path if p]; "
+            "spec = importlib.util.find_spec(sys.argv[1]); "
+            "places = (spec and spec.submodule_search_locations) or []; "
+            "own = bool(places) and all(any(os.path.isfile("
+            "os.path.join(place, path)) for place in places) "
+            "for path in sys.argv[2:]); "
+            "print(spec is not None and not own)")
 
-    return frozenset(names)
+
+@functools.lru_cache(maxsize=None)
+def _shadowed_on(name: str, files: tuple[str, ...]) -> str | None:
+    """The interpreter tests run under, when a top-level *name* other
+    than the working directory's is importable there and is not the
+    project's own build, which would have all its *files* (paths below
+    the root); None otherwise, or with no interpreter to ask. Asked
+    once a process."""
+    interpreter = _resolve_python_interpreter()
+    if interpreter is None:
+        return None
+    try:
+        proc = subprocess.run(
+            [interpreter, "-c", _SHADOWS, name, *files],
+            capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return interpreter if proc.stdout.strip() == "True" else None
+
+
+def _listing_rows(
+    module: Module, listings: Sequence[Listing], package: str | None,
+) -> dict[int, Listing]:
+    """The rows of the assembled file the imports of *listings* are on,
+    each with the listing it brings: they follow the ``#References``
+    imports, as :func:`~notlob.bindings.python.assemble.assemble` puts
+    them."""
+    rows: dict[int, Listing] = {}
+    row = len(references_imports(module).splitlines()) + 1
+    for listing in listings:
+        for line in listing_imports(listing, package):
+            for _ in line.split("\n"):
+                rows[row] = listing
+                row += 1
+    return rows
 
 
 def _claim_text(claims: Sequence[ClaimToRun]) -> str:
@@ -156,7 +197,7 @@ def _claim_text(claims: Sequence[ClaimToRun]) -> str:
 
 
 _UNUSED_IMPORT_RE = re.compile(r"^`([\w.]+)` imported but unused")
-_UNDEFINED_NAME_RE = re.compile(r"^Undefined name `([\w.]+)`$")
+_REDEFINED_RE = re.compile(r"^Redefinition of unused `(\w+)`")
 
 
 def _is_unused_import_used_by_claim(message: str, claim_text: str) -> bool:
@@ -170,29 +211,31 @@ def _is_unused_import_used_by_claim(message: str, claim_text: str) -> bool:
     return re.search(rf"\b{re.escape(local_name)}\b", claim_text) is not None
 
 
-def _is_undefined_name_from_dependency(
-    message: str, dep_names: frozenset[str],
-) -> bool:
-    """Whether an F821 *message*'s reported name is a dependency's own."""
-    if not dep_names:
-        return False
-    m = _UNDEFINED_NAME_RE.match(message)
-    return m is not None and m.group(1) in dep_names
+def _rebinding(diagnostic: dict, listing: Listing) -> str | None:
+    """The message for *diagnostic*, on an import of *listing*, when it
+    is the author's to fix (see module docstring); None for any other."""
+    if diagnostic.get("code") != "F811" or diagnostic.get("fix"):
+        return None
+    m = _REDEFINED_RE.match(diagnostic.get("message") or "")
+    name = m.group(1) if m else "a name"
+    return (f"`{name}` from a #References import is bound again, to "
+            f"{listing.address}'s own `{name}`, by its listing")
 
 
 def _run_ruff(
-    source:     str,
-    source_map: dict[int, str],
-    fallback:   str,
-    claim_text: str = "",
-    dep_names:  frozenset[str] = frozenset(),
+    source:       str,
+    source_map:   dict[int, str],
+    fallback:     str,
+    claim_text:   str = "",
+    listing_rows: dict[int, Listing] | None = None,
 ) -> list[LintResult]:
     """Pipe *source* through ``ruff check`` and translate diagnostics.
 
     *fallback* is the address used when a finding's line isn't in
     *source_map*. An ``F401`` finding is dropped when the reported name
-    is used by a claim in *claim_text*; an ``F821`` finding is dropped
-    when the reported name is in *dep_names* (see module docstring).
+    is used by a claim in *claim_text*. A finding on one of
+    *listing_rows*, a listing's import, is dropped unless it rebinds a
+    ``#References`` import (see module docstring).
 
     Raises ``ToolUnavailable`` if ruff is not importable.  Returns an
     empty list when ruff runs but produces no diagnostics.
@@ -239,10 +282,11 @@ def _run_ruff(
             message, claim_text,
         ):
             continue
-        if code == "F821" and _is_undefined_name_from_dependency(
-            message, dep_names,
-        ):
-            continue
+        listing = (listing_rows or {}).get(row)
+        if listing is not None:
+            message = _rebinding(d, listing)
+            if message is None:
+                continue
         addr = source_map.get(row, fallback)
 
         results.append(LintResult(

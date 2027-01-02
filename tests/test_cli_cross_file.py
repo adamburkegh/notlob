@@ -87,6 +87,46 @@ class TestCmdTestWithImports:
         ))
         assert cmd_test(target) == 0
 
+    def test_a_dependency_is_a_module_under_the_project_package(
+            self, tmp_path):
+        root = _project(tmp_path)
+        _write(root, "utils.lob", (
+            "#Utils\n\n"
+            "    def where():\n"
+            "        return __name__\n"
+        ))
+        target = _write(root, "app.lob", (
+            "#App\n\n"
+            "~example\n"
+            "    where() == 'test_project.utils'\n"
+            "    test_project.utils.where() == where()\n\n"
+            "---\n\n"
+            "#References\n"
+            "    #Utils\n"
+        ))
+        assert cmd_test(target) == 0
+
+    def test_a_package_with_a_standard_library_name_is_an_error(
+            self, tmp_path, capsys):
+        _write(tmp_path, "binding.lob",
+               _BINDING.replace("#Test Project", "#Json"))
+        _write(tmp_path, "utils.lob", (
+            "#Utils\n\n"
+            "    def greet():\n"
+            "        return 'hi'\n"
+        ))
+        target = _write(tmp_path, "app.lob", (
+            "#App\n\n"
+            "~example\n"
+            "    greet() == 'hi'\n\n"
+            "---\n\n"
+            "#References\n"
+            "    #Utils\n"
+        ))
+        assert cmd_test(target) == 1
+        assert ("ERROR  <imports>  utils cannot be imported"
+                in capsys.readouterr().err)
+
     def test_missing_import_produces_error(self, tmp_path):
         root = _project(tmp_path)
         target = _write(root, "bad.lob", (
@@ -131,6 +171,48 @@ class TestCmdRunWithImports:
         rc = cmd_run(target)
         assert rc == 0
         assert "hello" in capsys.readouterr().out
+
+    def test_run_takes_a_qualified_use(self, tmp_path, capsys):
+        """The run is files under the root package, as a test run is,
+        not one namespace with what the module needs inlined."""
+        root = _project(tmp_path)
+        _write(root, "greeter.lob", (
+            "#Greeter\n\n"
+            "    def greet():\n"
+            "        return 'hello'\n"
+        ))
+        target = _write(root, "main.lob", (
+            "#Main\n\n"
+            "    MESSAGE = test_project.greeter.greet()\n\n"
+            "~run\n"
+            "    print(MESSAGE, __name__)\n\n"
+            "---\n\n"
+            "#References\n"
+            "    #Greeter\n"
+        ))
+        assert cmd_run(target) == 0
+        assert "hello __main__" in capsys.readouterr().out
+
+    def test_a_qualified_use_is_no_lint(self, tmp_path, capsys):
+        """The root package is a name the module's file imports, so
+        ``F821`` does not report it."""
+        root = _project(tmp_path)
+        _write(root, "greeter.lob", (
+            "#Greeter\n\n"
+            "    def greet():\n"
+            "        return 'hello'\n"
+        ))
+        target = _write(root, "main.lob", (
+            "#Main\n\n"
+            "    MESSAGE = test_project.greeter.greet()\n\n"
+            "~example\n"
+            "    MESSAGE == 'hello'\n\n"
+            "---\n\n"
+            "#References\n"
+            "    #Greeter\n"
+        ))
+        assert cmd_test(target) == 0
+        assert "LINT" not in capsys.readouterr().out
 
 
 # ── _resolve_path and -m flag ─────────────────────────────────

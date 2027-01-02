@@ -31,7 +31,7 @@ import re
 import textwrap
 from typing import Sequence
 
-from notlob.bindings import SymbolInfo
+from notlob.bindings import NameUse, SourceSlice, SymbolInfo
 from notlob.bindings.typescript.tokenizer import is_complete
 from notlob.model import ImportLine
 
@@ -90,8 +90,8 @@ def extract_symbols(lines: Sequence[str]) -> list[SymbolInfo]:
             result.append(SymbolInfo(
                 name=current_name,
                 source='\n'.join(current_block).rstrip(),
-                first_line=current_first,
-                last_line=current_first + held[-1],
+                first_relative_line=current_first,
+                last_relative_line=current_first + held[-1],
             ))
 
     for number, line in enumerate(dedented.splitlines(), 1):
@@ -108,44 +108,45 @@ def extract_symbols(lines: Sequence[str]) -> list[SymbolInfo]:
     return result
 
 
-def extract_calls(source: str) -> list[tuple[str, int]]:
-    """Return (name, line) pairs for bare function calls in *source*.
+def extract_calls(source: str) -> list[NameUse]:
+    """Return the uses of bare function calls in *source*.
 
     Matches identifiers immediately followed by ``(`` that are not
     preceded by ``.`` (method calls).  Method calls require type
     information to resolve and are excluded by design — this is a known
-    ceiling of static analysis without ``tsc``.  *line* is 1-indexed
-    within *source*; a name has a pair for every line it is on, once for
-    each line.
+    ceiling of static analysis without ``tsc``.  A name has a use for
+    every line it is on, once for each line.
 
-    >>> sorted(extract_calls("const x = toRoman(n) + fromRoman(s);"))
-    [('fromRoman', 1), ('toRoman', 1)]
+    >>> [use.name for use in
+    ...  extract_calls("const x = toRoman(n) + fromRoman(s);")]
+    ['fromRoman', 'toRoman']
     >>> extract_calls("obj.toRoman(n);")
     []
     """
     defined = {info.name for info in extract_symbols(source.splitlines())}
     exclude = defined | _TS_BUILTINS
-    found: set[tuple[str, int]] = set()
+    found: set[NameUse] = set()
     for m in _TS_CALL_RE.finditer(source):
         name = m.group(1)
         if name not in exclude:
-            found.add((name, source.count('\n', 0, m.start()) + 1))
+            found.add(NameUse(
+                name=name,
+                relative_line=source.count('\n', 0, m.start()) + 1))
     return sorted(found)
 
 
 def split_imports(
     lines: Sequence[ImportLine],
-) -> list[tuple[str, int | None]]:
+) -> list[SourceSlice]:
     """Split the import lines of ``#References`` into TypeScript
     statements.
 
     A statement is complete when its brackets are balanced and no string
     is left open (the tokenizer's rule, which the claim runner also uses),
-    so ``import {`` ... ``} from 'x'`` over several lines is one. Each
-    comes with its text, dedented, and the line its first line is on.
+    so ``import {`` ... ``} from 'x'`` over several lines is one.
     """
     rows = textwrap.dedent("\n".join(line.text for line in lines)).split("\n")
-    found: list[tuple[str, int | None]] = []
+    found: list[SourceSlice] = []
     buffer: list[str] = []
     first: int | None = None
     for row, line in zip(rows, lines):
@@ -155,8 +156,8 @@ def split_imports(
             first = line.line
         buffer.append(row)
         if is_complete("\n".join(buffer)):
-            found.append(("\n".join(buffer).rstrip(), first))
+            found.append(SourceSlice("\n".join(buffer).rstrip(), first))
             buffer = []
     if buffer:
-        found.append(("\n".join(buffer).rstrip(), first))
+        found.append(SourceSlice("\n".join(buffer).rstrip(), first))
     return found

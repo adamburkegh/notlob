@@ -62,10 +62,20 @@ def project(tmp_path, monkeypatch):
     return tmp_path
 
 
+#: The root package of a project headed ``#Hook Repro``.
+_PKG = "hook_repro"
+
+
 def _manifest(root: Path) -> dict:
     return json.loads(
         (root / "manifest_copy.json").read_text(encoding="utf-8")
     )
+
+
+def _relative(paths: list[str], root: Path) -> list[str]:
+    """*paths* of the build's files, relative to its output directory."""
+    out = (root / "out").resolve()
+    return sorted(Path(p).relative_to(out).as_posix() for p in paths)
 
 
 class TestWholeProjectBuild:
@@ -79,10 +89,10 @@ class TestWholeProjectBuild:
         m = _manifest(project)
         assert m["version"] == 1
         assert m["language"] == "python"
-        assert sorted(Path(a).name for a in m["artifacts"]) == [
-            "app.py", "lib.py",
+        assert _relative(m["artifacts"], project) == [
+            f"{_PKG}/__init__.py", f"{_PKG}/app.py", f"{_PKG}/lib.py",
         ]
-        assert [Path(e).name for e in m["entry_points"]] == ["app.py"]
+        assert _relative(m["entry_points"], project) == [f"{_PKG}/app.py"]
         assert set(m["entry_points"]) <= set(m["artifacts"])
         assert [Path(e).name for e in m["externals"]] == ["index.html.tmpl"]
         assert Path(m["project_root"]) == project.resolve()
@@ -98,7 +108,7 @@ class TestWholeProjectBuild:
 
 class TestSingleFileBuild:
     """A single-module build gets the same document, listing only that
-    module (meta/bugs/2026-10-03-on-build-single-file-build)."""
+    module's build (meta/bugs/2026-10-03-on-build-single-file-build)."""
 
     def test_manifest_conforms_to_the_schema(self, project):
         cmd_build(project / "lib.lob", output_dir=project / "out",
@@ -110,7 +120,8 @@ class TestSingleFileBuild:
         cmd_build(project / "lib.lob", output_dir=project / "out",
                   skip_tests=True)
         m = _manifest(project)
-        assert [Path(a).name for a in m["artifacts"]] == ["lib.py"]
+        assert _relative(m["artifacts"], project) == [
+            f"{_PKG}/__init__.py", f"{_PKG}/lib.py"]
         assert m["entry_points"] == []
 
 
@@ -179,35 +190,35 @@ class TestACollision:
         rc = cmd_build(path, output_dir=project / "out", skip_tests=True)
         assert rc == 1
         assert "<names>" in capsys.readouterr().err
-        assert not (project / "out" / "shapes.py").exists()
+        assert not (project / "out" / _PKG / "shapes.py").exists()
 
     def test_a_single_module_with_a_restated_heading(self, project, capsys):
         path = _write(project, "notes.lob", _NOTES)
         rc = cmd_build(path, output_dir=project / "out", skip_tests=True)
         assert rc == 1
         assert "notes#Same" in capsys.readouterr().err
-        assert not (project / "out" / "notes.py").exists()
+        assert not (project / "out" / _PKG / "notes.py").exists()
 
     def test_a_single_module_with_no_project(self, tmp_path, capsys):
         path = _write(tmp_path, "shapes.lob", _SHAPES)
         rc = cmd_build(path, output_dir=tmp_path / "out", skip_tests=True)
         assert rc == 1
         assert "<names>" in capsys.readouterr().err
-        assert not (tmp_path / "out" / "shapes.py").exists()
+        assert not (tmp_path / "out").exists()
 
     def test_a_whole_project(self, project, capsys):
         _write(project, "shapes.lob", _SHAPES)
         rc = cmd_build(None, output_dir=project / "out", skip_tests=True)
         assert rc == 1
         assert "<names>" in capsys.readouterr().err
-        assert not (project / "out" / "shapes.py").exists()
+        assert not (project / "out" / _PKG / "shapes.py").exists()
 
     def test_a_whole_project_after_its_tests(self, project, capsys):
         _write(project, "shapes.lob", _SHAPES)
         rc = cmd_build(None, output_dir=project / "out")
         assert rc == 1
         assert "<names>" in capsys.readouterr().err
-        assert not (project / "out" / "shapes.py").exists()
+        assert not (project / "out" / _PKG / "shapes.py").exists()
 
 
 class TestAModuleThatFailsToBuild:
@@ -219,7 +230,7 @@ class TestAModuleThatFailsToBuild:
 
         def lib_fails(path, *args, **kwargs):
             if path.name == "lib.lob":
-                return commands.Built(None, False, True)
+                return commands.Built((), "lib", False, True)
             return real(path, *args, **kwargs)
 
         monkeypatch.setattr(commands, "_build_one", lib_fails)

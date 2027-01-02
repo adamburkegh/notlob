@@ -5,6 +5,29 @@ follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+- The `ambiguity` check, an error. A bare name a module uses that more
+  than one of the modules it lists define, and it does not define
+  itself, is ambiguous, as in Haskell. Before, one definition silently
+  won.
+- Python: a listed module can be named in full through the project
+  package: `notlob_vids.board.height()`. A name two listed modules
+  define is written this way. Shorter forms are Python's own imports,
+  in `#References` or the code: an import of a project module needs
+  it, so an import alone runs its top-level code, and importing one
+  without listing it is an `[imports]` error saying which heading to
+  list.
+- Python: lint sees each module's file as it runs, listing imports
+  included, and reports an `F811` when a listing rebinds a name a
+  `#References` import bound (`from math import sqrt` beside a listed
+  module's own `sqrt`), which Python would let pass silently.
+- Python: lint reports the project package's trouble in each module:
+  `root-refused` says why Python cannot take it (not a Python name, or
+  a standard-library module's, which is also an `<imports>` error once
+  one module lists another), and `root-installed` warns that it
+  shadows a package installed on the interpreter tests run under,
+  other than the project's own build.
+
 ### Fixed
 - TypeScript: in 0.6.1 a type error no longer stopped `notlob build`,
   because `tsc` was filed as the binding's lint and lint had stopped
@@ -13,10 +36,43 @@ follows [Keep a Changelog](https://keepachangelog.com/).
   build stops at it. The binding has no lint now.
 
 ### Changed
+- Python: each module is a Python module of its own, under the project
+  package that the `binding.lob` heading names (`#Notlob Vids` is
+  `notlob_vids`), and no longer runs in one namespace with what it
+  needs inlined. A module's names stay its own: a module it needs no
+  longer sees them, and its imports no longer reach the module that
+  lists it. `notlob test`, `notlob run` and `notlob build` lay the
+  files out the same way. A build writes a tree, such as
+  `dist/test_project/pkg/utils.py`, not `dist/pkg_utils.py`, and the
+  `~on-build` manifest lists every file of it, the package
+  `__init__.py` files included.
+- The binding kit's `build` takes `loading` and returns the files of
+  the build as `SourceFile` values, not one string; the runners take
+  `loading` (a `Loading`: the modules a module needs and what its
+  listings bring it) rather than `deps`, and `lint` takes it too. A kit
+  may give `init_project`, which `kit.init(graph)` calls to make the
+  kit for one project from its package graph.
+- A use of a name is resolved in its scope: the module's own name,
+  which shadows a listed one, or else the names of the modules it
+  lists. A name a `~property` defines is in scope within that property
+  alone. A module that is not listed no longer counts, so a name it
+  happens to share is no `uses` edge in the graph and no reason to load
+  anything. Python asks its compiler which names reach module level, so
+  a parameter or a local is no longer a use: a listing used only
+  through one stops being loaded, and is an `[imports]` error if
+  nothing else uses or cites it.
 - `notlob test --format json` is version 2: `tsc` errors are in a new
   `compile` list, with the same fields as `lint`, rather than in `lint`.
 - `LintToolUnavailable` is `ToolUnavailable`, raised for a missing
   compile or lint tool.
+- The binding kit names what it passes about rather than using tuples.
+  `extract_calls` returns `NameUse` values (`name`, `relative_line`,
+  the `attributes` of a qualified use, and `imported` for a path an
+  import names), and `split_imports` returns `SourceSlice` values
+  (`text`, `first_line`). `SymbolInfo`'s `first_line` and `last_line`
+  are `first_relative_line` and `last_relative_line`: an extractor
+  numbers lines within what it was given, and a bare `line` is a file
+  line.
 
 ## [0.6.1] - 2026-12-27
 

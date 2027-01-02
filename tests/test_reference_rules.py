@@ -86,8 +86,8 @@ def _closure(i: int, uses) -> set[int]:
 
 def _loaded(root: Path, i: int) -> list[int]:
     module = from_tree(parse_file(root / f"m{i}.lob"))
-    return [int(m.title[1:])
-            for m in dependency_modules(module, root, kit)]
+    return [int(dep.module.title[1:])
+            for dep in dependency_modules(module, root, kit)]
 
 
 _cheap = settings(
@@ -142,8 +142,8 @@ class TestLoadingFollowsNeed:
         self, project,
     ):
         """Properties 1 and 11: running a module passes (so the code it
-        needs was loaded, in order), and its built artifact has exactly
-        the code that run had."""
+        needs was loaded, in order), and its build has exactly the
+        modules that run had."""
         n, uses, extra = project
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -153,7 +153,7 @@ class TestLoadingFollowsNeed:
                 module = from_tree(parse_file(path))
                 results = run_examples(module, file_path=path)
                 assert [r.status for r in results] == [Status.PASS], results
-                built = build_python(module, path)
+                built = "".join(f.text for f in build_python(module, path))
                 for j in range(n):
                     present = f"def f{j}()" in built
                     assert present == (j == i or j in _closure(i, uses))

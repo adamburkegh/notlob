@@ -71,7 +71,8 @@ from pathlib import Path
 from typing import Any, Generator, Sequence
 
 from notlob.bindings import (
-    ClaimResult, ClaimToRun, Status, Submitted, reconcile,
+    ClaimResult, ClaimToRun, Loading, ModuleToLoad, Status, Submitted,
+    modules_of, reconcile,
 )
 from notlob.graph import module_address
 from notlob.model import Module
@@ -226,13 +227,15 @@ def _run_harness(
 
 # ── Module source assembly ────────────────────────────────────
 
-def _build_module_source(module: Module, deps: Sequence[Module]) -> str:
+def _build_module_source(
+    module: Module, deps: Sequence[ModuleToLoad],
+) -> str:
     """Return assembled module source with the sources of *deps*, the
     modules whose code it needs, prepended in the order they are handed
     over (dependencies first)."""
     parts: list[str] = []
 
-    for dep_mod in deps:
+    for dep_mod in modules_of(deps):
         dep_src = assemble(dep_mod)
         if dep_src:
             parts.append(dep_src)
@@ -483,7 +486,7 @@ def run_examples(
     file_path: Path | None = None,
     root:      Path | None = None,
     keep_dir:  Path | None = None,
-    deps:      Sequence[Module] = (),
+    loading:   Loading = Loading(),
 ) -> list[ClaimResult]:
     """Run the ~example *claims* of *module* and return results."""
     cmd      = _tsx_cmd(root)
@@ -496,7 +499,7 @@ def run_examples(
             error=Exception('tsx or ts-node not found on PATH or in node_modules/.bin'),
         )]
 
-    mod_source = _build_module_source(module, deps)
+    mod_source = _build_module_source(module, loading.deps)
 
     claim_calls, expected = _claim_calls(claims)
     if not claim_calls:
@@ -517,7 +520,7 @@ def run_tests(
     file_path: Path | None = None,
     root:      Path | None = None,
     keep_dir:  Path | None = None,
-    deps:      Sequence[Module] = (),
+    loading:   Loading = Loading(),
 ) -> list[ClaimResult]:
     """Run the tests in *claims*, the #Tests assertions of *module*, and
     return results."""
@@ -534,7 +537,7 @@ def run_tests(
             error=Exception('tsx or ts-node not found on PATH or in node_modules/.bin'),
         )]
 
-    mod_source = _build_module_source(module, deps)
+    mod_source = _build_module_source(module, loading.deps)
     claim_calls, expected = _claim_calls(claims)
     if not claim_calls:
         return []
@@ -554,7 +557,7 @@ def run_properties(
     file_path: Path | None = None,
     root:      Path | None = None,
     keep_dir:  Path | None = None,
-    deps:      Sequence[Module] = (),
+    loading:   Loading = Loading(),
 ) -> list[ClaimResult]:
     """Run the ~property *claims* of *module* using fast-check.
 
@@ -597,7 +600,7 @@ def run_properties(
             error=Exception('tsx or ts-node not found on PATH or in node_modules/.bin'),
         )]
 
-    mod_source = _build_module_source(module, deps)
+    mod_source = _build_module_source(module, loading.deps)
     harness    = _build_property_harness(mod_source, prop_calls)
     keep_path  = _write_kept_source(keep_dir, '_properties.ts', harness)
 

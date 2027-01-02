@@ -18,7 +18,7 @@ import pytest
 
 from notlob import EdgeKind, NodeKind, build, build_package, enrich
 from notlob import from_tree, parse, parse_file
-from notlob.bindings import default_split_imports
+from notlob.bindings import SourceSlice, default_split_imports
 from notlob.bindings.haskell import kit as haskell_kit
 from notlob.bindings.python import kit as python_kit
 from notlob.bindings.typescript import kit as typescript_kit
@@ -350,7 +350,8 @@ def _lines(*texts: str, first: int = 3) -> list[ImportLine]:
 class TestTheStatementSplitter:
     def test_the_default_is_one_statement_for_each_nonblank_line(self):
         assert default_split_imports(
-            _lines("    a b c", "", "    d e")) == [("a b c", 3), ("d e", 5)]
+            _lines("    a b c", "", "    d e")) == [
+            SourceSlice("a b c", 3), SourceSlice("d e", 5)]
 
     def test_every_kit_has_one_and_the_default_is_the_default(self):
         for kit in (python_kit, haskell_kit, typescript_kit):
@@ -358,12 +359,12 @@ class TestTheStatementSplitter:
 
     def test_python_one_line(self):
         assert python_kit.split_imports(_lines("    import os")) == [
-            ("import os", 3)]
+            SourceSlice("import os", 3)]
 
     def test_python_two_statements_and_a_blank_line(self):
         assert python_kit.split_imports(_lines(
             "    import os", "", "    import sys")) == [
-            ("import os", 3), ("import sys", 5)]
+            SourceSlice("import os", 3), SourceSlice("import sys", 5)]
 
     def test_python_parentheses(self):
         assert python_kit.split_imports(_lines(
@@ -371,27 +372,30 @@ class TestTheStatementSplitter:
             "        Decimal,",
             "        ROUND_UP)",
             "    import os")) == [
-            ("from decimal import (\n    Decimal,\n    ROUND_UP)", 3),
-            ("import os", 6)]
+            SourceSlice(
+                "from decimal import (\n    Decimal,\n    ROUND_UP)", 3),
+            SourceSlice("import os", 6)]
 
     def test_python_a_backslash_continuation(self):
         assert python_kit.split_imports(_lines(
             "    from os import \\", "        path", "    import sys")) == [
-            ("from os import \\\n    path", 3), ("import sys", 5)]
+            SourceSlice("from os import \\\n    path", 3),
+            SourceSlice("import sys", 5)]
 
     def test_python_a_comment_line_is_no_statement(self):
         assert python_kit.split_imports(_lines(
             "    # used for parsing", "    import os")) == [
-            ("import os", 4)]
+            SourceSlice("import os", 4)]
 
     def test_python_what_it_cannot_parse_falls_back_to_lines(self):
         assert python_kit.split_imports(_lines(
             "    from x import (", "    import os")) == [
-            ("from x import (", 3), ("import os", 4)]
+            SourceSlice("from x import (", 3), SourceSlice("import os", 4)]
 
     def test_typescript_one_line(self):
         assert typescript_kit.split_imports(_lines(
-            "    import { a } from 'x'")) == [("import { a } from 'x'", 3)]
+            "    import { a } from 'x'")) == [
+            SourceSlice("import { a } from 'x'", 3)]
 
     def test_typescript_braces(self):
         assert typescript_kit.split_imports(_lines(
@@ -400,13 +404,13 @@ class TestTheStatementSplitter:
             "      b",
             "    } from 'x'",
             "    import fs from 'fs'")) == [
-            ("import {\n  a,\n  b\n} from 'x'", 3),
-            ("import fs from 'fs'", 7)]
+            SourceSlice("import {\n  a,\n  b\n} from 'x'", 3),
+            SourceSlice("import fs from 'fs'", 7)]
 
     def test_haskell_one_line(self):
         assert haskell_kit.split_imports(_lines(
             "    import Data.List (sort)")) == [
-            ("import Data.List (sort)", 3)]
+            SourceSlice("import Data.List (sort)", 3)]
 
     def test_haskell_a_statement_continued_on_indented_lines(self):
         assert haskell_kit.split_imports(_lines(
@@ -414,8 +418,16 @@ class TestTheStatementSplitter:
             "      (sort,",
             "       nub)",
             "    import Data.Char (toLower)")) == [
-            ("import Data.List\n  (sort,\n   nub)", 3),
-            ("import Data.Char (toLower)", 6)]
+            SourceSlice("import Data.List\n  (sort,\n   nub)", 3),
+            SourceSlice("import Data.Char (toLower)", 6)]
+
+    def test_a_statement_knows_its_last_line(self):
+        statement = SourceSlice("import Data.List\n  (sort,\n   nub)", 3)
+        assert statement.last_line == 5
+
+    def test_a_relative_line_is_placed_in_the_file(self):
+        assert SourceSlice("a\nb", 3).file_line(2) == 4
+        assert SourceSlice("a\nb", None).file_line(2) is None
 
 
 # ── The edges start at their lines ───────────────────────────

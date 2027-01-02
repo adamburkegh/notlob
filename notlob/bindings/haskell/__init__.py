@@ -22,7 +22,10 @@ rather than raising.
 from pathlib import Path
 from typing import Sequence
 
-from notlob.bindings import BindingKit, ClaimToRun, run_bodies
+from notlob.bindings import (
+    BindingKit, ClaimToRun, ModuleToLoad, inlined_build, modules_of,
+    run_bodies,
+)
 from notlob.bindings.haskell.assemble import assemble, assemble_with_deps
 from notlob.bindings.haskell.lint import lint_haskell
 from notlob.bindings.haskell.runner import (
@@ -39,7 +42,7 @@ def build_haskell(
     claims: Sequence[ClaimToRun],
     file_path: Path | None = None,
     *,
-    deps: Sequence[Module] = (),
+    deps: Sequence[ModuleToLoad] = (),
 ) -> str:
     """Assemble *module* with inlined deps for the build command.
 
@@ -63,7 +66,7 @@ def build_haskell(
     for) or silently doing nothing (which would misrepresent that the
     build succeeded with the requested behaviour intact).
     """
-    source = assemble_with_deps(module, list(deps))
+    source = assemble_with_deps(module, modules_of(deps))
 
     on_load, on_invocation = run_bodies(claims)
     if on_load:
@@ -91,7 +94,7 @@ kit = BindingKit(
     lint=lint_haskell,
     extension="hs",
     comment_prefix="--",
-    build=build_haskell,
+    build=inlined_build(build_haskell, "hs"),
     split_imports=split_imports,
 )
 

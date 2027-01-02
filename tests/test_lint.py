@@ -7,15 +7,20 @@ objects.
 
 from __future__ import annotations
 
+import sys
+
 import pytest
 
-from kitcalls import collecting
+from kitcalls import collecting, linting
 from notlob import from_tree, parse
 from notlob.bindings import LintResult
+from notlob.bindings.python import kit as python_kit
 from notlob.bindings.python import lint as python_lint
+from notlob.bindings.python.assemble import Layout
 from notlob.bindings.python.lint import parse_source_map
 
 lint_python = collecting(python_lint.lint_python)
+linted = linting(python_lint.lint_python, python_kit)
 
 
 def _module(text: str):
@@ -359,21 +364,19 @@ class TestReferencesImportShapes:
         assert results == []
 
 
-# ── Cross-module names: F821 suppressed, nothing else leaks ────
+# ── Cross-module names: the listings' imports, nothing else ────
 
 class TestCrossModuleReferences:
-    """Only a module's own assembled source is ever sent to ruff -- a
-    dependency's source is never prepended (see lint.py's module
-    docstring for why an earlier version that did prepend it was
-    wrong). Instead, an F821 "undefined name" finding is dropped when
-    the name is one a lob-ref dependency defines. This both avoids
-    misattributing a dependency's own findings to the referencing
-    module, and avoids a dependency's own imports ever colliding with
-    the referencing module's (F811) -- neither dependency's source is
-    ever in the linted text at all."""
+    """Only a module's own file is ever sent to ruff, as it runs: with
+    the imports its listings bring, so a listed module's name is
+    defined, and never with a dependency's source (see lint.py's module
+    docstring for why an earlier version that prepended it was wrong).
+    So a dependency's own findings are never misattributed to the
+    module, and its imports never collide with the module's."""
 
     def _write_project(
         self, tmp_path, beta_body="return json.dumps(load(value))",
+        beta_imports="    import json\n",
     ):
         (tmp_path / "binding.lob").write_text(
             "#Lint Repro\n\n---\n\n#Binding\n    ~language python\n"
@@ -398,28 +401,26 @@ class TestCrossModuleReferences:
             "---\n\n"
             "#References\n"
             "    #Alpha\n"
-            "    import json\n"
+            f"{beta_imports}"
         )
         return tmp_path
 
-    def test_cross_module_call_suppressed_with_root(self, tmp_path):
-        """beta's own body calls alpha's load() directly -- the actual
-        case F821 suppression exists for (not exercised by a call that
-        only ever appears inside a claim, since claims aren't linted;
-        see the sibling test below for that distinction)."""
+    def _beta(self, root):
+        return _module((root / "beta.lob").read_text())
+
+    def test_cross_module_call_is_defined_by_the_listing(self, tmp_path):
+        """beta's own body calls alpha's load() directly (not only in a
+        claim, which is not linted): the listing's import defines it."""
         root = self._write_project(tmp_path)
-        beta = _module((root / "beta.lob").read_text())
-        results = lint_python(beta, root=root)
+        results = linted(self._beta(root), root)
         assert "F821" not in [r.code for r in results]
 
-    def test_cross_module_call_flagged_without_root(self, tmp_path):
-        """Regression guard: the same call, with no root/dependency
-        context at all, is a genuine F821 -- confirming the suppression
-        above is really about dependency awareness, not that `load`
-        could never be flagged."""
+    def test_cross_module_call_flagged_without_a_project(self, tmp_path):
+        """Regression guard: the same call, with nothing loaded from a
+        project, is a genuine F821 -- confirming the listing's import is
+        what defines it, not that `load` could never be flagged."""
         root = self._write_project(tmp_path)
-        beta = _module((root / "beta.lob").read_text())
-        results = lint_python(beta)  # no root
+        results = linted(self._beta(root))
         assert "F821" in [r.code for r in results]
 
     def test_unrelated_typo_still_flagged_with_root(self, tmp_path):
@@ -429,8 +430,7 @@ class TestCrossModuleReferences:
         root = self._write_project(
             tmp_path, beta_body="return load(totally_undefined_name())",
         )
-        beta = _module((root / "beta.lob").read_text())
-        results = lint_python(beta, root=root)
+        results = linted(self._beta(root), root)
         undefined = [r for r in results if r.code == "F821"]
         assert len(undefined) == 1
         assert "totally_undefined_name" in undefined[0].message
@@ -444,9 +444,7 @@ class TestCrossModuleReferences:
         reach beta's results, since alpha's source is never part of
         what beta's lint call sees."""
         root = self._write_project(tmp_path)
-        beta = _module((root / "beta.lob").read_text())
-        results = lint_python(beta, root=root)
-        assert results == []
+        assert linted(self._beta(root), root) == []
 
     def test_dependency_itself_has_no_findings(self, tmp_path):
         """Sanity check: alpha alone (its own claim uses Path) is clean,
@@ -454,4 +452,128 @@ class TestCrossModuleReferences:
         some other cause."""
         root = self._write_project(tmp_path)
         alpha = _module((root / "alpha.lob").read_text())
-        assert lint_python(alpha, root=root) == []
+        assert linted(alpha, root) == []
+
+    def test_a_listing_rebinding_an_import_is_reported(self, tmp_path):
+        """A name bound in #References to one thing and by a listing to
+        another: Python lets the listing's win silently."""
+        root = self._write_project(
+            tmp_path, beta_body="return load(value)",
+            beta_imports="    from json import loads as load\n")
+        assert [(r.code, r.message) for r in
+                linted(self._beta(root), root)] == [(
+            "F811", "`load` from a #References import is bound again, "
+                    "to alpha's own `load`, by its listing")]
+
+    def test_one_symbol_imported_twice_is_fine(self, tmp_path):
+        """The same symbol, by #References and by the listing. Pins
+        ruff's offering a fix for this F811 and none for the one
+        above, which is how lint tells them apart."""
+        root = self._write_project(
+            tmp_path, beta_body="return load(value)",
+            beta_imports="    from lint_repro.alpha import load\n")
+        assert linted(self._beta(root), root) == []
+
+    def test_a_listed_name_the_code_does_not_use_is_not_reported(
+            self, tmp_path):
+        root = self._write_project(tmp_path)
+        (root / "alpha.lob").write_text(
+            "#Alpha\n\n"
+            "    def load(text):\n        return text\n\n"
+            "    def other():\n        return 1\n")
+        assert linted(self._beta(root), root) == []
+
+
+# ── The project package ───────────────────────────────────────
+
+class TestTheProjectPackage:
+    """What Python makes of the project package, said by every module's
+    lint: why the binding refuses it, or that it shadows a package
+    installed on the interpreter tests run under."""
+
+    _SRC = "#M\n\n    x = 1\n"
+
+    # The project's modules: board, and tools with tools/dice below it.
+    _MODULES = frozenset({"board", "tools", "tools/dice"})
+    _PARENTS = frozenset({"tools"})
+
+    def _findings(self, package: str) -> list[tuple[str, str]]:
+        return [(r.code, r.message) for r in lint_python(
+            _module(self._SRC), layout=Layout(
+                package, self._PARENTS, self._MODULES))]
+
+    @pytest.fixture
+    def interpreter(self, monkeypatch):
+        """notlob's own interpreter as the one tests run under, so what
+        is installed is what this suite has."""
+        monkeypatch.setattr(python_lint, "_resolve_python_interpreter",
+                            lambda: sys.executable)
+        python_lint._shadowed_on.cache_clear()
+        yield sys.executable
+        python_lint._shadowed_on.cache_clear()
+
+    @pytest.fixture
+    def installed(self, interpreter, tmp_path, monkeypatch):
+        """A directory whose packages count as installed on the
+        interpreter, as ``PYTHONPATH`` puts them on its path."""
+        site = tmp_path / "site"
+        site.mkdir()
+        monkeypatch.setenv("PYTHONPATH", str(site))
+        return site
+
+    @staticmethod
+    def _install(site, files):
+        for name in files:
+            (site / name).parent.mkdir(parents=True, exist_ok=True)
+            (site / name).write_text("")
+
+    def test_the_projects_own_build_installed_is_no_finding(
+            self, installed):
+        self._install(installed, [
+            "lint_own/__init__.py", "lint_own/board.py",
+            "lint_own/tools/__init__.py", "lint_own/tools/dice.py"])
+        assert self._findings("lint/own") == []
+
+    def test_a_build_without_a_module_is_shadowed(self, installed):
+        """An older build, before tools/dice: the project shadows it."""
+        self._install(installed, [
+            "lint_own/__init__.py", "lint_own/board.py",
+            "lint_own/tools/__init__.py"])
+        assert [code for code, _ in self._findings("lint/own")] == [
+            "root-installed"]
+
+    def test_an_installed_module_of_the_name_is_shadowed(self, installed):
+        self._install(installed, ["lint_own.py"])
+        assert [code for code, _ in self._findings("lint/own")] == [
+            "root-installed"]
+
+    def test_a_standard_library_name_is_refused(self):
+        assert self._findings("math") == [(
+            "root-refused",
+            "the project package cannot be spelt in Python: `math` is a "
+            "standard-library module's name; retitle the heading that "
+            "names it")]
+
+    def test_a_name_python_cannot_import_is_refused(self):
+        assert [code for code, _ in self._findings("3d/tools")] == [
+            "root-refused"]
+
+    def test_an_installed_package_is_shadowed(self, interpreter):
+        assert self._findings("pytest") == [(
+            "root-installed",
+            f"the project package `pytest` shadows the `pytest` installed "
+            f"on {interpreter}, for anything in the process that imports "
+            f"it")]
+
+    def test_a_package_nothing_installs_is_no_finding(self, interpreter):
+        assert self._findings("notlob/lint/no/such/package") == []
+
+    def test_the_working_directory_is_not_installed(
+            self, interpreter, tmp_path, monkeypatch):
+        (tmp_path / "here_only").mkdir()
+        (tmp_path / "here_only" / "__init__.py").write_text("")
+        monkeypatch.chdir(tmp_path)
+        assert self._findings("here/only") == []
+
+    def test_without_a_package_there_is_none(self):
+        assert lint_python(_module(self._SRC)) == []

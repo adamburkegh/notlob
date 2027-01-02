@@ -20,18 +20,20 @@ meta/bugs/2026-10-21-transitive-lob-refs/bug.md
 from __future__ import annotations
 
 import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
-from kitcalls import building, claims_of, dependency_modules, in_project
+from kitcalls import building, dependency_modules, in_project, linting
 from notlob import from_tree, parse_file
 from notlob.bindings import Status
 from notlob.bindings.haskell import kit as haskell_kit
 from notlob.bindings.python import (
     build_python as _build_python, extract_calls, extract_symbols, kit,
 )
-from notlob.bindings.python.lint import lint_python
+from notlob.bindings.python.lint import lint_python as _lint_python
 from notlob.bindings.python.runner import (
     run_examples as _run_examples, run_properties as _run_properties,
     run_tests as _run_tests,
@@ -45,6 +47,7 @@ run_examples = in_project(_run_examples, kit, "EXAMPLE")
 run_properties = in_project(_run_properties, kit, "PROPERTY")
 run_tests = in_project(_run_tests, kit, "TEST", "TEST_LINES")
 build_python = building(_build_python, kit)
+lint_python = linting(_lint_python, kit)
 
 _PYTHON = "#B\n\n---\n\n#Binding\n    ~language python\n"
 _HASKELL = "#B\n\n---\n\n#Binding\n    ~language haskell\n"
@@ -156,24 +159,31 @@ class TestPythonClaimsLoadTransitively:
 # ── Python: build ─────────────────────────────────────────────
 
 class TestPythonBuildLoadsTransitively:
-    def _source(self, chain, name):
-        return build_python(_module(chain, name), chain / name)
+    def _modules(self, chain, name) -> list[str]:
+        files = build_python(_module(chain, name), chain / name)
+        return [f.module for f in files if f.module]
 
-    def test_dependencies_are_in_dependency_order(self, chain):
-        src = self._source(chain, "top.lob")
-        assert (src.index("def base_value")
-                < src.index("MIDDLE_VALUE = ")
-                < src.index("TOP_VALUE = "))
+    def test_a_dependency_of_a_dependency_is_built(self, chain):
+        assert sorted(self._modules(chain, "top.lob")) == [
+            "base", "middle", "top"]
 
     def test_each_module_appears_once(self, chain):
-        src = self._source(chain, "summit.lob")      # lists Middle and Base
-        assert src.count("def base_value") == 1
-        assert src.count("MIDDLE_VALUE = ") == 1
+        modules = self._modules(chain, "summit.lob")  # lists Middle, Base
+        assert sorted(modules) == ["base", "middle", "summit"]
 
-    def test_the_built_artifact_runs(self, chain):
-        namespace: dict = {}
-        exec(self._source(chain, "top.lob"), namespace)
-        assert namespace["TOP_VALUE"] == 3
+    def test_the_build_runs(self, chain, tmp_path):
+        out = tmp_path / "out"
+        for file in build_python(_module(chain, "top.lob"),
+                                 chain / "top.lob"):
+            path = out.joinpath(*file.path.parts)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(file.text, encoding="utf-8")
+        proc = subprocess.run(
+            [sys.executable, "-c",
+             "import b.top as top; print(top.TOP_VALUE)"],
+            cwd=out, capture_output=True, text=True)
+        assert proc.returncode == 0, proc.stderr
+        assert proc.stdout.strip() == "3"
 
 
 # ── Python: lint and [imports] ────────────────────────────────
@@ -181,7 +191,7 @@ class TestPythonBuildLoadsTransitively:
 class TestPythonLintAndImports:
     def test_a_module_using_only_what_it_lists_is_clean(self, chain):
         top = _module(chain, "top.lob")
-        findings = lint_python(top, claims_of(top), root=chain)
+        findings = lint_python(top, chain)
         assert findings == []
 
     def test_using_an_unlisted_modules_name_is_still_reported(self, chain):
@@ -196,8 +206,7 @@ class TestPythonLintAndImports:
             file_path=chain / "undeclared.lob")
         assert _statuses(results) == [Status.ERROR]
         undeclared = _module(chain, "undeclared.lob")
-        findings = lint_python(
-            undeclared, claims_of(undeclared), root=chain)
+        findings = lint_python(undeclared, chain)
         assert [(f.code, f.message) for f in findings] == [
             ("F821", "Undefined name `base_value`")]
 
