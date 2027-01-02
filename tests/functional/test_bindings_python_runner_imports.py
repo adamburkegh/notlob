@@ -1,11 +1,9 @@
 """Tests for cross-file import support in the Python claim runner.
 
-Verifies that run_examples, run_properties, and run_tests correctly
-inline the lob-ref dependency source they are handed (the modules notlob
-works out the module needs, as a command does for the project the
-file_path is in, matching build_python) when evaluating claims. Claims
-run in a subprocess, which has no access to an in-memory namespace in the
-parent process, so dependencies are handed over as `deps` and inlined.
+Verifies that run_examples, run_properties, and run_tests import what a
+module's listings bring it from the modules it needs, written as files
+beside the harness (the modules notlob works out, as a command does for
+the project the file_path is in).
 """
 
 from pathlib import Path
@@ -62,6 +60,13 @@ class TestRunExamplesWithFilePath:
         results = run_examples(_module(src), file_path=app_path)
         assert len(results) == 1
         assert results[0].status == Status.PASS
+
+    def test_the_users_safe_path_does_not_stop_the_import(
+            self, tmp_path, monkeypatch):
+        """``PYTHONSAFEPATH`` keeps a script's directory off ``sys.path``;
+        the harness puts it there itself."""
+        monkeypatch.setenv("PYTHONSAFEPATH", "1")
+        self.test_example_uses_imported_name(tmp_path)
 
     def test_example_fails_without_project_root(self, tmp_path):
         # Same module but no file_path — no project root to resolve

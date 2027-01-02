@@ -583,13 +583,15 @@ def cmd_run(
     try:
         _write_files(Path(tmpdir), files)
         # The module's file runs as ``__main__`` from a script at the top
-        # of the directory, which Python puts first on ``sys.path``, so
-        # the root package imports as it does in a test run. A module
-        # that is a package's ``__init__.py`` cannot run by ``-m``.
+        # of the directory, which puts that directory first on
+        # ``sys.path``, so the root package imports as it does in a test
+        # run. A module that is a package's ``__init__.py`` cannot run by
+        # ``-m``.
         target = str(Path(tmpdir, own.path))
         script = Path(tmpdir) / "_run.py"
         script.write_text(
             "import runpy\nimport sys\n\n"
+            f"sys.path.insert(0, {tmpdir!r})\n"
             f"sys.argv[0] = {target!r}\n"
             f"runpy.run_path({target!r}, run_name='__main__')\n",
             encoding="utf-8")
@@ -598,7 +600,6 @@ def cmd_run(
         # (e.g. from a Unicode heading title) crashes inside the child
         # on Windows, where the default is the console codepage.
         child_env = dict(os.environ, PYTHONIOENCODING="utf-8")
-        child_env.pop("PYTHONSAFEPATH", None)
         proc = subprocess.run(
             [interpreter, str(script), *(args or [])],
             capture_output=True, text=True,

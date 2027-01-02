@@ -23,12 +23,11 @@ import jsonschema
 import pytest
 
 from notlob.commands import cmd_test
+from paths import EXAMPLES, ROOT, SCHEMAS
 
 from test_example_projects import _PARAMS
 
-ROOT = Path(__file__).parent.parent
-SCHEMAS = ROOT / "notlob" / "schema"
-RETAIL = ROOT / "examples" / "retail"
+RETAIL = EXAMPLES / "retail"
 
 #: A line of ``test``'s text: its tag, then what it says. A detail line
 #: (``left:``, ``right:``, ``error:``) and a ``check`` finding's addresses

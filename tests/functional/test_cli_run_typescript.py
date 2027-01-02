@@ -27,8 +27,7 @@ import pytest
 
 from notlob.bindings.typescript.runner import _tsx_cmd
 from notlob.commands import cmd_run
-
-_REPO_ROOT = Path(__file__).resolve().parent.parent
+from paths import ROOT as _REPO_ROOT
 _HAS_TSX = _tsx_cmd(_REPO_ROOT) is not None
 _RUNNER_SKIP = pytest.mark.skipif(
     not _HAS_TSX,

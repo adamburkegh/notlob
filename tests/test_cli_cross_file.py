@@ -172,6 +172,13 @@ class TestCmdRunWithImports:
         assert rc == 0
         assert "hello" in capsys.readouterr().out
 
+    def test_the_users_safe_path_does_not_stop_the_import(
+            self, tmp_path, capsys, monkeypatch):
+        """``PYTHONSAFEPATH`` keeps a script's directory off ``sys.path``;
+        the run script puts it there itself."""
+        monkeypatch.setenv("PYTHONSAFEPATH", "1")
+        self.test_run_uses_imported_names(tmp_path, capsys)
+
     def test_run_takes_a_qualified_use(self, tmp_path, capsys):
         """The run is files under the root package, as a test run is,
         not one namespace with what the module needs inlined."""

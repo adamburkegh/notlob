@@ -19,8 +19,7 @@ from pathlib import Path
 import pytest
 
 from notlob.commands import cmd_test
-
-_REPO_ROOT = Path(__file__).resolve().parent.parent
+from paths import ROOT as _REPO_ROOT
 
 
 class Project:

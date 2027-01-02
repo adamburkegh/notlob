@@ -56,6 +56,12 @@ npm install                               install TypeScript toolchain (tsx, tsc
 - Follow Python conventions in `notlob/`; Haskell conventions in
   Haskell binding code.
 - Avoid anonymous types, especially anonymous tuples:  正名
+- Environment variables behave like undeclared globals. Translate one
+  at the edge (reading it, or setting it for a child process) into
+  arguments and data structures, and use those thereafter. No
+  notlob-specific variables unless the design really forces one; a
+  command-line option or a file the project declares is the usual
+  alternative.
 - Keep other technologies boring — this is an experiment in document
   structure, not build tooling.
 

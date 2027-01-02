@@ -132,6 +132,16 @@ def _write_files(directory: Path, files: Sequence[SourceFile]) -> None:
         target.write_text(file.text, encoding="utf-8")
 
 
+#: Puts the script's own directory first on ``sys.path``, as Python does
+#: unless the user's environment says otherwise (``PYTHONSAFEPATH``),
+#: so the modules written beside it import either way.
+_BESIDE_THE_SCRIPT = (
+    "import os as _notlob_os, sys as _notlob_sys\n"
+    "_notlob_sys.path.insert(0, _notlob_os.path.dirname("
+    "_notlob_os.path.abspath(__file__)))\n"
+)
+
+
 def _run_harness(
     script: str,
     keep_path: Path | None = None,
@@ -140,13 +150,14 @@ def _run_harness(
 ) -> tuple[str, str, int]:
     """Write *script* to a temp file, with *files*, the modules it
     imports, beside it, and run it with the resolved interpreter.
-    Python puts a script's own directory first on ``sys.path``, so they
-    import with no path set. Returns ``(stdout, stderr, returncode)``.
+    Returns ``(stdout, stderr, returncode)``.
 
     If *keep_path* is set, *script* and *files* are also written there
     for inspection -- errors doing so are silently ignored so they never
     interfere with the actual run.
     """
+    if files:
+        script = _BESIDE_THE_SCRIPT + script
     if keep_path is not None:
         try:
             keep_path.parent.mkdir(parents=True, exist_ok=True)
@@ -182,13 +193,9 @@ def _run_harness(
             # buffer -- including the CLAIM line of the claim that was
             # running. Unbuffered, everything the child printed reaches
             # the parent, so the parser knows where the run stopped.
-            #
-            # PYTHONSAFEPATH would keep the script's directory off
-            # sys.path, and the modules it imports are there.
             child_env = dict(
                 os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1",
             )
-            child_env.pop("PYTHONSAFEPATH", None)
             proc = subprocess.run(
                 [interpreter, str(tmp_path)],
                 capture_output=True,

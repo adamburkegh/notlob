@@ -31,6 +31,7 @@ notlob = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests", "notlob"]
+pythonpath = ["tests"]
 addopts = "--doctest-modules"
 filterwarnings = ["ignore::pytest.PytestCollectionWarning"]
 

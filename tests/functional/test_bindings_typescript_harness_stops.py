@@ -11,16 +11,13 @@ These run tsx, so they are skipped without the repo's toolchain
 (``npm install`` at the repo root).
 """
 
-from pathlib import Path
-
 import pytest
 
 from kitcalls import claims_in
 from notlob import from_tree, parse
 from notlob.bindings import Status
 from notlob.bindings.typescript import runner
-
-_REPO_ROOT = Path(__file__).resolve().parent.parent
+from paths import ROOT as _REPO_ROOT
 _RUNS = runner._tsx_cmd(_REPO_ROOT) is not None
 _HAS_FC = runner._fast_check_available(_REPO_ROOT)
 

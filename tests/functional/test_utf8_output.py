@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).parent.parent
+from paths import ROOT
 
 PROSE = "漢字のコメント — an em dash, and ελληνικά."
 
